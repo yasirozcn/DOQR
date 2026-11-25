@@ -42,7 +42,7 @@ AdminPanel/
 ├── package.json ✅ (uçtan uca test eklenirken "test:e2e" betiği eklenir) · package-lock.json ✅
 ├── next.config.ts ✅ · tsconfig.json ✅ · eslint.config.mjs ✅ · postcss.config.mjs ✅
 ├── Dockerfile ✅ · .dockerignore ✅
-├── public/.gitkeep ✅ · public/logo.png (uygulama logosu, panel menüsü)
+├── public/.gitkeep ✅ · public/logo.png (uygulama logosu, panel menüsü) · public/app-store-badge.svg (Apple'ın resmi rozeti) · public/download-qr.svg (/download adresinin QR'ı)
 ├── db/schema.sql ✅                          tek şema dosyası (yalnızca proje sahibi uygular)
 ├── deploy/ ✅                         docker-compose.yml (app + caddy; veritabanı infra/dev-db) · Caddyfile · .env.example · sunucu-hazirla.sh · yedek-al.sh
 ├── scripts/
@@ -79,6 +79,7 @@ AdminPanel/
         ├── (public)/ ✅                herkese açık, giriş gerektirmez (mağaza Support / Privacy Policy URL'leri)
         │   ├── layout.tsx · school.ts  ortak çerçeve + okul/destek iletişim bilgileri
         │   └── destek/page.tsx · gizlilik/page.tsx
+        ├── download/page.tsx           uygulama indirme sayfası (afiş QR'ı buraya gelir; kendi tam sayfa tasarımı, (public) çerçevesi dışında)
         ├── (panel)/
         │   ├── layout.tsx ⏳           requireWebAdmin + sol menü + kullanıcı kutusu + Çıkış yap
         │   ├── NavLinks.tsx ⏳         menü bağlantıları (aktif bağlantı vurgulu, ikonlu)
@@ -200,6 +201,7 @@ Sayfalar sunucu bileşenidir, veriyi doğrudan repo'dan okur ve `export const dy
 | `/login` | `login/page.tsx` + `LoginForm.tsx` | `getWebAdmin` | Oturum varsa `/`'e yönlendir. Solda koyu tanıtım paneli (geniş ekranda): logo `İF`, "İzmir Fen", "Giriş-Çıkış Yönetim Paneli", büyük başlık "Kim okulda, kim çıktı — tek bakışta.". Sağda "Giriş-Çıkış Yönetim Paneli", "Yönetici hesabınızla giriş yapın.", form: E-posta, Şifre, "Giriş yap" / "Giriş yapılıyor…" |
 | `/destek` | `(public)/destek/page.tsx` | — (statik) | Giriş gerektirmez. Uygulamanın tanımı, sık sorulanlar (giriş, telefon değiştirme/cihaz sıfırlama, kamera ve Bluetooth izni, kiosk için Android tablet), iletişim (destek e-postası, okul telefonu, okul sitesi — `(public)/school.ts`) |
 | `/gizlilik` | `(public)/gizlilik/page.tsx` | — (statik) | Giriş gerektirmez. Gizlilik politikası: veri sorumlusu okul; işlenen veriler (telefon, kiosk e-postası, cihaz kimliği, giriş-çıkış kayıtları) mobil privacy manifest ve App Privacy beyanıyla aynı; konum toplanmaz; saklama bir eğitim yılı; KVKK m.11 hakları |
+| `/download` | `download/page.tsx` | — (veritabanı yok; `headers()` ile cihaz tespiti) | Giriş gerektirmez. Uygulama indirme sayfası (okul girişindeki afişlerin QR kodu `https://doqrapp.com/download` adresine gider). Koyu ana renk üst alan: uygulama logosu, "Okul kapısından saniyeler içinde geçin.", Apple'ın resmi App Store rozeti (bağlantı) + "Çok yakında · Google Play" (pasif); Android'den açılınca "Android sürümü çok yakında Google Play'de…" notu; geniş ekranda telefonla okutulacak QR kartı. Altta "Nasıl çalışır?" (3 adım) ve Destek · Gizlilik bağlantıları |
 | `/` | `(panel)/page.tsx` | `dashboardStats()`, `listEvents({ limit: 15 })`, `listKiosks()`, `listDoorPresence()` | "Canlı durum" + `<AutoRefresh seconds={10} />`; kartlar: her aktif kiosk için bir kart (kiosk adı, o kapıda içerideki öğrenci sayısı, "içeride · `total` öğrenciden", doluluk çubuğu), **Bugünkü hareket** (`todayEvents`, "bugün"), **Reddedilen okutma** (`rejectedToday`, "bugün"; >0 ise kırmızı kart). "Son hareketler" tablosu + "Tümünü gör →" `/hareketler` |
 | `/hareketler` | `(panel)/hareketler/page.tsx` | `countEvents()`, `listEvents({ limit: PAGE_SIZE, offset })` | Sayfa başına 50 kayıt (`?sayfa=N`, `components/Pagination.tsx`: "N kayıttan a–b arası", Önceki/Sonraki + sayfa numaraları). Tablo (inceleme düğmesi/filtresi yok, kök AGENTS.md §0.2); manuel/çevrimdışı kayıtta kaynak rozeti; not varsa "Not: …" |
 | `/ogrenciler` | `(panel)/ogrenciler/page.tsx` + `StudentForms.tsx` | `listStudents()`, `listKiosks()`, `listDoorPresence()` | Üstte arama (`?q=`; ad, soyad, okul no, sınıf, e-posta, öğrenci/veli adı ve telefonu — telefon boşluklu/0'lı yazılabilir; "Temizle", eşleşen sayısı). Tablo (Öğrenci · Telefon · Veli · Durum · Cihaz · İşlemler; İşlemler'de **Sil** — onay penceresiyle) + "Yeni öğrenci ekle" formu (en fazla 2 veli; "+ İkinci veli ekle") + "CSV ile toplu ekle" (şablon indirme; sütunlar `okul_no;ad;soyad;sinif;telefon;eposta;veli1_ad;veli1_telefon;veli2_ad;veli2_telefon`). Durum: her aktif kiosk için kiosk adı + "İçeride"/"Dışarıda"/"Kayıt yok" + **Manuel giriş/çıkış** düğmesi (kayıt yoksa ikisi de) |
