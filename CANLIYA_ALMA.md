@@ -55,6 +55,7 @@ Kiosk tableti hesabı da aynı komutla açılır: `--role KIOSK`.
 
 `QrScannerApp/.env` → `EXPO_PUBLIC_API_URL=https://<DOMAIN>`. Adres derlemeye gömülür: değiştirdikten sonra uygulamayı yeniden derleyin (`npx expo run:ios --device` / `run:android`, mağaza için EAS).
 Canlı adres `https://` olduğu için Android'in düz HTTP izni bu derlemede kapalı kalır (`app.config.ts`).
+Okul ağı (MEB) HTTPS trafiğini kendi sertifikasıyla açtığı için Android release derlemesi yalnızca bu adres için cihaza kurulan kullanıcı sertifikalarına (sertifika.meb.gov.tr) da güvenir; sertifikası kurulu olmayan cihaz okul Wi-Fi'ında yine bağlanamaz.
 
 ## 4. Günlük işletme
 

@@ -66,7 +66,7 @@ Bu dosya uygulamanın **her ekranını, her `lib` dosyasını ve kurallarını**
 | BLE yayını | yerel Expo modülü `modules/kiosk-beacon` (Android Kotlin; iOS "desteklenmiyor") — içe aktarma `@modules/kiosk-beacon` |
 | Ekran açık kalsın | `expo-keep-awake` (`useKeepAwake`, kiosk) |
 | İkonlar | `react-native-svg` ile `src/components/icons.tsx` |
-| Derleme ayarı | `app.config.ts` (hazır; `expo-build-properties`: adres `http://` ise Android düz HTTP izni) |
+| Derleme ayarı | `app.config.ts` (hazır; `expo-build-properties`: adres `http://` ise Android düz HTTP izni; adres `https://` ise Android **release** derlemesinde yalnızca API sunucusu için cihaza kurulan kullanıcı sertifikalarına da güvenilir — MEB okul ağı HTTPS trafiğini kendi sertifikasıyla açar) |
 
 Tüm paketler **kurulu**; yeni paket eklenmez. Yol takma adları (`tsconfig.json`, hazır): `@/*` → `src/*`, `@modules/*` → `modules/*`.
 Sunucu adresi: `.env` → `EXPO_PUBLIC_API_URL` (derlemede uygulamaya gömülür; değişince Metro'yu yeniden başlatın). Canlıda `https://…`.
