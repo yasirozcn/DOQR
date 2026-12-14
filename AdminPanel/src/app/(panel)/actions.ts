@@ -3,6 +3,7 @@
 // Panelin tüm yönetici işlemleri (Server Action). Her işlem önce oturumu doğrular, sonra denetim kaydı yazar.
 import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 import {
   addAudit,
@@ -23,12 +24,14 @@ import {
   setKioskAccountPassword,
   setKioskStatus,
   setKioskWhatsApp,
+  updateStudent,
+  type ManagedRole,
   type NewStudent,
 } from "@/lib/db/repo";
 import { parseCsv } from "@/lib/csv";
 import { phoneField } from "@/lib/phone";
 import { manualEvent } from "@/lib/scan";
-import { requireWebAdmin } from "@/lib/session";
+import { requirePanelUser, requireWebAdmin } from "@/lib/session";
 
 // Şifreyi siler; cihaz bağlı kalır. Öğrenci aynı telefonda yeni şifre oluşturur.
 export async function resetPasswordAction(form: FormData) {
@@ -129,6 +132,26 @@ export async function createStudentAction(_prev: FormResult, form: FormData): Pr
   return { ok: true };
 }
 
+// Öğrenci bilgilerini düzeltir (yanlış yazım için silip yeniden eklemek gerekmesin). Şifre, cihaz ve giriş-çıkış kayıtları değişmez.
+export async function updateStudentAction(_prev: FormResult, form: FormData): Promise<FormResult> {
+  const admin = await requireWebAdmin();
+  const studentId = String(form.get("studentId"));
+  const parsed = studentSchema.safeParse(Object.fromEntries(form));
+  if (!parsed.success) return { error: studentIssueMessage(parsed.error.issues[0]) };
+  try {
+    const result = await updateStudent(studentId, parsed.data);
+    if (!result) return { error: "Öğrenci bulunamadı." };
+    const summary = (s: typeof result.before) => ({ name: `${s.firstName} ${s.lastName}`, schoolNo: s.schoolNo, className: s.className, phone: s.phone, email: s.email });
+    await addAudit({ adminUserId: admin.id, action: "STUDENT_UPDATED", entity: "student", entityId: studentId, beforeValue: summary(result.before), afterValue: summary(result.after) });
+  } catch (e) {
+    return { error: studentDbError(e) };
+  }
+  revalidatePath("/");
+  revalidatePath("/ogrenciler");
+  revalidatePath("/hareketler");
+  redirect("/ogrenciler");
+}
+
 // CSV ile toplu ekleme. Önce tüm satırlar doğrulanır; tek bir hata bile varsa hiçbir öğrenci eklenmez
 // (yarım kalan dosyayı tekrar yüklemek mükerrer kayıt üretmesin). Satır numaraları dosyadaki gibidir (başlık = 1).
 export async function importStudentsAction(_prev: FormResult, form: FormData): Promise<FormResult> {
@@ -198,8 +221,9 @@ export async function deleteStudentAction(form: FormData) {
 }
 
 // Telefonunu unutan öğrenci için manuel giriş/çıkış. Öğrenci zaten o durumdaysa (ör. çift tıklama) kayıt açılmaz.
+// Görevli (STAFF) hesabının yapabildiği tek işlem budur.
 export async function manualEventAction(form: FormData) {
-  const admin = await requireWebAdmin();
+  const admin = await requirePanelUser();
   const direction = form.get("direction") === "IN" ? "IN" : "OUT";
   const note = String(form.get("note") ?? "").trim() || "Manuel kayıt";
   const [student, kiosk] = await Promise.all([getStudent(String(form.get("studentId"))), getKiosk(String(form.get("kioskId")))]);
@@ -262,26 +286,36 @@ const kioskAccountSchema = z.object({
 });
 
 // Kiosk tableti hesabı (role = KIOSK): yalnızca uygulamadaki kiosk moduna girer, panele giremez.
+// Görevli hesabı (role = STAFF): panelde yalnızca Öğrenciler sayfasında manuel giriş-çıkış yapar.
 // ADMIN hesabı panelden açılmaz; yalnızca `npm run admin:create` ile.
 export async function createKioskAccountAction(_prev: { error?: string; ok?: boolean }, form: FormData): Promise<{ error?: string; ok?: boolean }> {
   const admin = await requireWebAdmin();
+  const role: ManagedRole = form.get("role") === "STAFF" ? "STAFF" : "KIOSK";
   const parsed = kioskAccountSchema.safeParse({ fullName: form.get("fullName") ?? "", email: form.get("email") ?? "", password: form.get("password") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { fullName, email, password } = parsed.data;
   if (await findAdminByEmail(email)) return { error: "Bu e-posta zaten kayıtlı." };
-  const account = await createKioskAccount(fullName, email, await bcrypt.hash(password, 10));
-  await addAudit({ adminUserId: admin.id, action: "KIOSK_ACCOUNT_CREATED", entity: "admin_user", entityId: account.id, beforeValue: null, afterValue: { email: account.email } });
+  let account;
+  try {
+    account = await createKioskAccount(fullName, email, await bcrypt.hash(password, 10), role);
+  } catch (e) {
+    // 23514: rol kısıtı STAFF'ı henüz tanımıyor (proje sahibi schema.sql'i uygulamadı).
+    if ((e as { code?: string }).code === "23514") return { error: "Görevli hesabı için veritabanı henüz hazır değil. Proje sahibinin şemayı güncellemesi gerekiyor." };
+    throw e;
+  }
+  const action = role === "STAFF" ? "STAFF_ACCOUNT_CREATED" : "KIOSK_ACCOUNT_CREATED";
+  await addAudit({ adminUserId: admin.id, action, entity: "admin_user", entityId: account.id, beforeValue: null, afterValue: { email: account.email } });
   revalidatePath("/kiosklar");
   return { ok: true };
 }
 
-// Yalnızca KIOSK hesabının şifresi değişir. Tablette açık oturum kapanmaz; yeni şifre bir sonraki girişte geçerlidir.
+// Yalnızca KIOSK veya STAFF hesabının şifresi değişir. Açık oturum kapanmaz; yeni şifre bir sonraki girişte geçerlidir.
 export async function resetKioskAccountPasswordAction(_prev: { error?: string; ok?: boolean }, form: FormData): Promise<{ error?: string; ok?: boolean }> {
   const admin = await requireWebAdmin();
   const accountId = String(form.get("accountId"));
   const parsed = passwordField.safeParse(form.get("password") ?? "");
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  if (!(await setKioskAccountPassword(accountId, await bcrypt.hash(parsed.data, 10)))) return { error: "Kiosk hesabı bulunamadı." };
+  if (!(await setKioskAccountPassword(accountId, await bcrypt.hash(parsed.data, 10)))) return { error: "Hesap bulunamadı." };
   await addAudit({ adminUserId: admin.id, action: "KIOSK_ACCOUNT_PASSWORD_RESET", entity: "admin_user", entityId: accountId, beforeValue: null, afterValue: null });
   revalidatePath("/kiosklar");
   return { ok: true };

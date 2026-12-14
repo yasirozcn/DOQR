@@ -3,18 +3,18 @@
 import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
 import { addAudit, findAdminByEmail } from "@/lib/db/repo";
-import { createWebSession, destroyWebSession } from "@/lib/session";
+import { createWebSession, destroyWebSession, STAFF_HOME } from "@/lib/session";
 
-// Panel girişi: yalnızca ADMIN rolü. KIOSK hesabı doğru şifreyle de panele giremez.
+// Panel girişi: ADMIN ve STAFF (görevli; yalnızca Öğrenciler sayfası). KIOSK hesabı doğru şifreyle de panele giremez.
 export async function loginAction(_prev: { error: string }, form: FormData): Promise<{ error: string }> {
   const email = String(form.get("email") ?? "");
   const password = String(form.get("password") ?? "");
   const admin = await findAdminByEmail(email);
   if (!admin || !(await bcrypt.compare(password, admin.passwordHash))) return { error: "E-posta veya şifre hatalı." };
-  if (admin.role !== "ADMIN") return { error: "Bu hesap yalnızca kiosk (QR) ekranı içindir; panele giriş yetkisi yok." };
+  if (admin.role === "KIOSK") return { error: "Bu hesap yalnızca kiosk (QR) ekranı içindir; panele giriş yetkisi yok." };
   await createWebSession(admin.id);
   await addAudit({ adminUserId: admin.id, action: "WEB_LOGIN", entity: "admin_user", entityId: admin.id, beforeValue: null, afterValue: null });
-  redirect("/");
+  redirect(admin.role === "STAFF" ? STAFF_HOME : "/");
 }
 
 export async function logoutAction() {

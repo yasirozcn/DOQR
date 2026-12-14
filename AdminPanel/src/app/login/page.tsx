@@ -1,9 +1,10 @@
 import { redirect } from "next/navigation";
-import { getWebAdmin } from "@/lib/session";
+import { getWebAdmin, STAFF_HOME } from "@/lib/session";
 import { LoginForm } from "./LoginForm";
 
 export default async function LoginPage() {
-  if (await getWebAdmin()) redirect("/");
+  const admin = await getWebAdmin();
+  if (admin) redirect(admin.role === "STAFF" ? STAFF_HOME : "/");
   return (
     <main className="flex min-h-screen flex-wrap">
       <section className="hidden flex-[1_1_480px] flex-col gap-8 bg-[#14211A] p-14 text-white lg:flex">

@@ -1,10 +1,11 @@
 "use client";
 
-// Kiosk tablet hesabı formları: yeni hesap ve şifre sıfırlama. Sonucu formun yanında gösterir, başarıda formu temizler.
+// Kiosk tablet ve görevli hesabı formları: yeni hesap ve şifre sıfırlama. Sonucu formun yanında gösterir, başarıda formu temizler.
 import { useActionState, useEffect, useRef } from "react";
+import type { ManagedRole } from "@/lib/db/repo";
 import { createKioskAccountAction, resetKioskAccountPasswordAction } from "../actions";
 
-export function AddKioskAccountForm() {
+export function AddKioskAccountForm({ role = "KIOSK" }: { role?: ManagedRole }) {
   const [state, action, pending] = useActionState(createKioskAccountAction, {});
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => {
@@ -18,14 +19,15 @@ export function AddKioskAccountForm() {
   );
   return (
     <form ref={ref} action={action} className="flex flex-wrap items-end gap-3">
-      {field("fullName", "Ad", { placeholder: "Ana kapı tableti" })}
+      <input type="hidden" name="role" value={role} />
+      {field("fullName", "Ad", { placeholder: role === "STAFF" ? "Nöbetçi öğretmen" : "Ana kapı tableti" })}
       {field("email", "E-posta", { type: "email", autoComplete: "off", placeholder: "kapi@okulunuz.com" })}
       {field("password", "Şifre (en az 10 karakter)", { type: "password", minLength: 10, autoComplete: "new-password" })}
       <button className="btn btn-primary h-11 rounded-xl px-5" disabled={pending}>
         {pending ? "Kaydediliyor…" : "Hesap oluştur"}
       </button>
       {state.error && <p role="alert" className="w-full rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{state.error}</p>}
-      {state.ok && <p className="w-full rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">Hesap oluşturuldu. Tablette &quot;Yönetici girişi&quot; ile bu e-posta ve şifreyle girilebilir.</p>}
+      {state.ok && <p className="w-full rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{role === "STAFF" ? "Hesap oluşturuldu. Görevli panele bu e-posta ve şifreyle girip yalnızca manuel giriş-çıkış yapabilir." : <>Hesap oluşturuldu. Tablette &quot;Yönetici girişi&quot; ile bu e-posta ve şifreyle girilebilir.</>}</p>}
     </form>
   );
 }

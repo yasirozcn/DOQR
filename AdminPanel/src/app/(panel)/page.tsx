@@ -1,15 +1,16 @@
 import Link from "next/link";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { DirectionBadge, SourceBadge } from "@/components/Badges";
-import { dashboardStats, listDoorPresence, listEvents, listKiosks } from "@/lib/db/repo";
+import { groupByClass } from "@/lib/classes";
+import { dashboardStats, listDoorPresence, listEvents, listKiosks, listOutToday } from "@/lib/db/repo";
 import { requireWebAdmin } from "@/lib/session";
-import { formatDateTime } from "@/lib/whatsapp";
+import { formatDateTime, formatTime } from "@/lib/whatsapp";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
   await requireWebAdmin();
-  const [stats, events, kiosks, presence] = await Promise.all([dashboardStats(), listEvents({ limit: 15 }), listKiosks(), listDoorPresence()]);
+  const [stats, events, kiosks, presence, outToday] = await Promise.all([dashboardStats(), listEvents({ limit: 15 }), listKiosks(), listDoorPresence(), listOutToday()]);
 
   // Her kapının giriş-çıkış durumu ayrıdır: kapı başına "içeride" sayısı.
   const doorTiles = kiosks
@@ -51,6 +52,56 @@ export default async function DashboardPage() {
           <div className={`text-sm ${rejectedAlert ? "text-red-800" : "text-slate-500"}`}>bugün</div>
         </div>
       </div>
+
+      <section className="card overflow-hidden rounded-[18px]">
+        <div className="border-b border-slate-100 px-5 py-4">
+          <h2 className="text-lg font-bold">
+            Bugün çıkıp dönmeyenler <span className="font-medium text-slate-500 tabular-nums">· {outToday.length}</span>
+          </h2>
+          <p className="mt-0.5 text-sm text-slate-500">Bugün bir kapıdan çıkış yapmış, o kapıdan henüz giriş yapmamış öğrenciler (sınıf sınıf).</p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Öğrenci</th>
+                <th>Kapı</th>
+                <th>Çıkış saati</th>
+              </tr>
+            </thead>
+            {groupByClass(outToday).map(([className, rows]) => (
+              <tbody key={className}>
+                <tr className="bg-slate-50">
+                  <td colSpan={3} className="text-sm font-bold text-slate-700">
+                    {className} <span className="font-medium text-slate-500 tabular-nums">· {rows.length}</span>
+                  </td>
+                </tr>
+                {rows.map((r) => (
+                  <tr key={`${r.studentId}-${r.kioskId}`}>
+                    <td>
+                      <span className="font-bold whitespace-nowrap">
+                        {r.firstName} {r.lastName}
+                      </span>
+                      <span className="ml-2 text-[13px] text-slate-500">No {r.schoolNo}</span>
+                    </td>
+                    <td className="text-slate-500">{r.kioskName}</td>
+                    <td className="font-mono text-sm tabular-nums">{formatTime(r.occurredAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            ))}
+            {outToday.length === 0 && (
+              <tbody>
+                <tr>
+                  <td colSpan={3} className="py-8 text-center text-slate-400">
+                    Bugün çıkıp dönmeyen öğrenci yok.
+                  </td>
+                </tr>
+              </tbody>
+            )}
+          </table>
+        </div>
+      </section>
 
       <section className="card overflow-hidden rounded-[18px]">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">

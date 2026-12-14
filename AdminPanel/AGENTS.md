@@ -58,8 +58,9 @@ AdminPanel/
     │   ├── auth.ts ⏳                 signToken, verifyToken, bearerClaims
     │   ├── api.ts ⏳                  ApiError, ok, handler, body, requireStudent, requireKioskAdmin, rateLimit, clientIp
     │   ├── whatsapp.ts ⏳     formatTime, formatDateTime, buildWhatsAppMessage, dispatchWhatsApp (mock | insider)
-    │   ├── csv.ts                    parseCsv — öğrenci toplu ekleme (";"/"," ayraç, tırnak, BOM)
-    │   ├── session.ts ⏳              createWebSession, destroyWebSession, getWebAdmin, requireWebAdmin
+    │   ├── csv.ts                    parseCsv — öğrenci toplu ekleme (";"/"," ayraç, tırnak, BOM) · toCsv — Günlük rapor indirme
+    │   ├── session.ts ⏳              createWebSession, destroyWebSession, getWebAdmin, requirePanelUser (ADMIN+STAFF), requireWebAdmin (yalnızca ADMIN), STAFF_HOME
+    │   ├── classes.ts                gradeOf, classLabel, compareGrades, groupByClass — seviye sekmeleri (Hazırlık, 9 …) ve şube gruplama; "12-a"/"12/A", "Hazırlık Sınıfı / B Şubesi" → "12/A", "Hazırlık/B"
     │   ├── protocol.ts ✅             QR/BLE/imza — mobildeki ile birebir aynı kurallar
     │   ├── phone.ts ✅                normalizePhone, phoneField — öğrenci giriş kimliği (+905XXXXXXXXX)
     │   ├── dummy.ts GEÇİCİ           henüz verisi olmayan listelerin örnek satırları (kök AGENTS.md §0.4); tüm BE görevleri bitince SİLİNİR
@@ -81,11 +82,12 @@ AdminPanel/
         │   └── destek/page.tsx · gizlilik/page.tsx
         ├── download/page.tsx           uygulama indirme sayfası (afiş QR'ı buraya gelir; kendi tam sayfa tasarımı, (public) çerçevesi dışında)
         ├── (panel)/
-        │   ├── layout.tsx ⏳           requireWebAdmin + sol menü + kullanıcı kutusu + Çıkış yap
+        │   ├── layout.tsx ⏳           requirePanelUser + sol menü (görevliye yalnızca Öğrenciler) + kullanıcı kutusu + Çıkış yap
         │   ├── NavLinks.tsx ⏳         menü bağlantıları (aktif bağlantı vurgulu, ikonlu)
         │   ├── actions.ts ⏳ TÜM panel Server Action'ları (§4.2)
         │   ├── page.tsx ⏳             Canlı durum
-        │   ├── ogrenciler/page.tsx ⏳ · ogrenciler/StudentForms.tsx ⏳ · ogrenciler/DeleteStudentButton.tsx
+        │   ├── ogrenciler/page.tsx ⏳ · ogrenciler/StudentForms.tsx ⏳ · ogrenciler/DeleteStudentButton.tsx · ogrenciler/[id]/page.tsx (düzenleme)
+        │   ├── raporlar/page.tsx         Günlük rapor (+ CSV)
         │   ├── kiosklar/page.tsx ⏳ · kiosklar/DeleteKioskButton.tsx ⏳ · kiosklar/AccountForms.tsx ⏳
         │   ├── hareketler/page.tsx ⏳
         │   ├── denemeler/page.tsx ⏳ · denetim/page.tsx ⏳
@@ -141,6 +143,9 @@ export const GET = handler(async (req: Request) => {
 **Hazır olanlar** (yeniden yazmayın, yalnızca çağırın):
 `newId, findStudentByPhone, getStudent, listStudents (StudentRow), createStudent, createStudents + findTakenStudentPhones (CSV), deleteStudent, setStudentPassword, getActiveDevice, getActiveDeviceForStudent, BindError, setFirstPasswordAndBindDevice, resetStudentPassword, resetStudentDevice, findAdminByEmail, getAdmin, listKiosks, getKiosk, touchKiosk, createKiosk, setKioskStatus, setKioskWhatsApp, insertScanAttempt, isReplay, lastEventForStudent(studentId, kioskId) (kapı bazında), listDoorPresence (her öğrencinin her kapıdaki son hareketi), createEventWithWhatsApp, updateWhatsAppMessage, getEvent, reviewEvent, listEvents (EventRow), listScanAttempts (AttemptRow), listKioskAttempts, listWhatsAppMessages, countEvents + countWhatsAppMessages (sayfalama), dashboardStats, addAudit, listAudit, createFeedback, listFeedbacks (FeedbackRow), completeFeedback, dbHealth`.
 
+**Öğrenci düzenleme, görevli rolü ve raporlar için eklenenler** (prompt, kök AGENTS.md §0.3):
+`listStudentGuardians(studentId)` (id sırasıyla) · `updateStudent(id, NewStudent)` (tek transaction; telefon tekrarında `insertStudent` ile aynı hata; veliler yerinde güncellenir — silinseydi `wp_messages` CASCADE ile WhatsApp geçmişi giderdi; fazla veli yalnızca öğrenciden ayrılır) · `listOutToday()` (bugün bir kapıdan çıkıp o kapıda son hareketi hâlâ çıkış olan aktif öğrenciler, `OutTodayRow`) · `listEvents({ day: "YYYY-MM-DD" })` (Türkiye saatine göre o gün) · `ManagedRole` (`KIOSK | STAFF`): `listKioskAccounts(role = "KIOSK")`, `createKioskAccount(…, role = "KIOSK")`, `setKioskAccountPassword` KIOSK ve STAFF'ı değiştirir (ADMIN asla).
+
 **Eklenen 4 fonksiyon (BE-5)** (referanstaki `repo.ts` ile birebir aynı; ekleme yerleri referanstaki gibi):
 ```ts
 // "yöneticiler" bölümüne, getAdmin'den sonra (kiosk tablet hesapları)
@@ -182,15 +187,15 @@ export async function deleteKiosk(id: string): Promise<boolean> {
 | `attendance_events` | student_id, direction `IN/OUT`, occurred_at, source `APP/MANUAL/OFFLINE`, kiosk_id, scan_attempt_id, review_status `UNREVIEWED/OK/SUSPICIOUS`, reviewed_by, note | öğrenci silinince CASCADE; kiosk silinince SET NULL. `review_status`/`reviewed_by` kullanılmaz (hareket inceleme yok, kök AGENTS.md §0.2): her kayıt `UNREVIEWED` kalır |
 | `wp_messages` | event_id, guardian_id, phone, body, status `QUEUED/SENT/DELIVERED/FAILED/MOCK_SENT`, provider_message_id, attempt_count, sent_at, delivered_at | (event_id, guardian_id) tekil; olay silinince CASCADE |
 | `permissions` | izin kayıtları (kullanılmıyor) | |
-| `admin_users` | full_name, email, role `ADMIN/KIOSK`, password_hash, two_factor_enabled | `lower(email)` tekil |
+| `admin_users` | full_name, email, role `ADMIN/KIOSK/STAFF`, password_hash, two_factor_enabled | `lower(email)` tekil; `admin_users_role_check` (STAFF eklendi — proje sahibi uygular) |
 | `feedbacks` | student_id, message, status `TODO/DONE` (varsayılan TODO), created_at, completed_at, completed_by (admin id) | öğrenci silinince CASCADE · id `fbk_…` |
 | `audit_logs` | admin_user_id (FK değil), action, entity, entity_id, before_value/after_value (jsonb) | |
 
-**Ekip kullanıcısının şema yetkisi yoktur.** Bu projenin görevleri şema değişikliği gerektirmez.
+**Ekip kullanıcısının şema yetkisi yoktur.** Bu projenin görevleri şema değişikliği gerektirmez (istisna: görevli rolü için `admin_users_role_check`, proje sahibi uygular).
 
 ## 4. Web paneli
 
-Oturum: `/login` (Server Action, bcrypt). Yalnızca `role = ADMIN` girer; KIOSK hesabı panele giremez. Oturum 12 saat, `fb_admin` httpOnly çerezi.
+Oturum: `/login` (Server Action, bcrypt). `role = ADMIN` ve `role = STAFF` (görevli) girer; KIOSK hesabı panele giremez. Görevli yalnızca `/ogrenciler`'i görür (menüde tek bağlantı) ve yalnızca `manualEventAction` çağırabilir: bu ikisi ile `(panel)/layout.tsx` `requirePanelUser()`, diğer her sayfa/action `requireWebAdmin()` (görevliyi `/ogrenciler`'e yönlendirir) kullanır. Oturum 12 saat, `fb_admin` httpOnly çerezi.
 Her yönetici işlemi Server Action ile yapılır, **önce** `requireWebAdmin()` çağrılır, işlemden sonra `addAudit(...)` yazılır ve `revalidatePath(...)` çağrılır.
 Sayfalar sunucu bileşenidir, veriyi doğrudan repo'dan okur ve `export const dynamic = "force-dynamic";` içerir. Her panel sayfası veriyi okumadan önce `await requireWebAdmin();` çağırır: layout istemci içi gezinmede yeniden çalışmaz, tek başına yetki kontrolü sayılmaz (`node_modules/next/dist/docs/01-app/02-guides/authentication.md` → "Layouts and auth checks"; kök AGENTS.md §0.2). `"use client"` yalnızca form durumu (`useActionState`), `usePathname`, `confirm()` ve otomatik yenileme için.
 
@@ -202,16 +207,18 @@ Sayfalar sunucu bileşenidir, veriyi doğrudan repo'dan okur ve `export const dy
 | `/destek` | `(public)/destek/page.tsx` | — (statik) | Giriş gerektirmez. Uygulamanın tanımı, sık sorulanlar (giriş, telefon değiştirme/cihaz sıfırlama, kamera ve Bluetooth izni, kiosk için Android tablet), iletişim (destek e-postası, okul telefonu, okul sitesi — `(public)/school.ts`) |
 | `/gizlilik` | `(public)/gizlilik/page.tsx` | — (statik) | Giriş gerektirmez. Gizlilik politikası: veri sorumlusu okul; işlenen veriler (telefon, kiosk e-postası, cihaz kimliği, giriş-çıkış kayıtları) mobil privacy manifest ve App Privacy beyanıyla aynı; konum toplanmaz; saklama bir eğitim yılı; KVKK m.11 hakları |
 | `/download` | `download/page.tsx` | — (veritabanı yok; `headers()` ile cihaz tespiti) | Giriş gerektirmez. Uygulama indirme sayfası (okul girişindeki afişlerin QR kodu `https://doqrapp.com/download` adresine gider). Koyu ana renk üst alan: uygulama logosu, "Okul kapısından saniyeler içinde geçin.", Apple'ın resmi App Store rozeti (bağlantı) + "Çok yakında · Google Play" (pasif); Android'den açılınca "Android sürümü çok yakında Google Play'de…" notu; geniş ekranda telefonla okutulacak QR kartı. Altta "Nasıl çalışır?" (3 adım) ve Destek · Gizlilik bağlantıları |
-| `/` | `(panel)/page.tsx` | `dashboardStats()`, `listEvents({ limit: 15 })`, `listKiosks()`, `listDoorPresence()` | "Canlı durum" + `<AutoRefresh seconds={10} />`; kartlar: her aktif kiosk için bir kart (kiosk adı, o kapıda içerideki öğrenci sayısı, "içeride · `total` öğrenciden", doluluk çubuğu), **Bugünkü hareket** (`todayEvents`, "bugün"), **Reddedilen okutma** (`rejectedToday`, "bugün"; >0 ise kırmızı kart). "Son hareketler" tablosu + "Tümünü gör →" `/hareketler` |
+| `/` | `(panel)/page.tsx` | `dashboardStats()`, `listEvents({ limit: 15 })`, `listKiosks()`, `listDoorPresence()`, `listOutToday()` | "Canlı durum" + `<AutoRefresh seconds={10} />`; kartlar: her aktif kiosk için bir kart (kiosk adı, o kapıda içerideki öğrenci sayısı, "içeride · `total` öğrenciden", doluluk çubuğu), **Bugünkü hareket** (`todayEvents`, "bugün"), **Reddedilen okutma** (`rejectedToday`, "bugün"; >0 ise kırmızı kart). **Bugün çıkıp dönmeyenler** tablosu (şube başlıklarıyla; Öğrenci · Kapı · Çıkış saati). "Son hareketler" tablosu + "Tümünü gör →" `/hareketler` |
 | `/hareketler` | `(panel)/hareketler/page.tsx` | `countEvents()`, `listEvents({ limit: PAGE_SIZE, offset })` | Sayfa başına 50 kayıt (`?sayfa=N`, `components/Pagination.tsx`: "N kayıttan a–b arası", Önceki/Sonraki + sayfa numaraları). Tablo (inceleme düğmesi/filtresi yok, kök AGENTS.md §0.2); manuel/çevrimdışı kayıtta kaynak rozeti; not varsa "Not: …" |
 | `/ogrenciler` | `(panel)/ogrenciler/page.tsx` + `StudentForms.tsx` | `listStudents()`, `listKiosks()`, `listDoorPresence()` | Üstte arama (`?q=`; ad, soyad, okul no, sınıf, e-posta, öğrenci/veli adı ve telefonu — telefon boşluklu/0'lı yazılabilir; "Temizle", eşleşen sayısı). Tablo (Öğrenci · Telefon · Veli · Durum · Cihaz · İşlemler; İşlemler'de **Sil** — onay penceresiyle) + "Yeni öğrenci ekle" formu (en fazla 2 veli; "+ İkinci veli ekle") + "CSV ile toplu ekle" (şablon indirme; sütunlar `okul_no;ad;soyad;sinif;telefon;eposta;veli1_ad;veli1_telefon;veli2_ad;veli2_telefon`). Durum: her aktif kiosk için kiosk adı + "İçeride"/"Dışarıda"/"Kayıt yok" + **Manuel giriş/çıkış** düğmesi (kayıt yoksa ikisi de) |
-| `/kiosklar` | `(panel)/kiosklar/page.tsx` + `DeleteKioskButton.tsx` + `AccountForms.tsx` | `listKiosks()`, `listKioskAccounts()` | Kiosk tablosu (Ad · Durum · Son sinyal · WhatsApp "Açık"/"Kapalı" + aç/kapat düğmesi (`toggleKioskWhatsAppAction`) · Devre dışı bırak/Etkinleştir + Sil), "Yeni kiosk" formu, "Kiosk tablet hesapları" tablosu (Ad · E-posta · şifre sıfırlama formu) + "Yeni kiosk hesabı" formu |
+| `/ogrenciler/[id]` | `(panel)/ogrenciler/[id]/page.tsx` + `StudentForm` | `getStudent`, `listStudentGuardians` | Yalnızca ADMIN. Ekleme formunun aynısı, alanlar dolu; "Değişiklikleri kaydet" → `updateStudentAction` → `/ogrenciler`. Şifre, cihaz ve kayıtlar değişmez |
+| `/raporlar` | `(panel)/raporlar/page.tsx` | `listEvents({ day, limit: 20000 })` | "Günlük rapor": `?tarih=YYYY-MM-DD` (geçersizse bugün, Türkiye saati), şube başlıklı tablo (Öğrenci · İlk giriş · Son çıkış · Hareketler), "Excel'e aktar (CSV)" (`toCsv`, `;` + BOM; sütunlar Sınıf;Okul no;Ad;Soyad;İlk giriş;Son çıkış;Hareket sayısı;Hareketler) |
+| `/kiosklar` | `(panel)/kiosklar/page.tsx` + `DeleteKioskButton.tsx` + `AccountForms.tsx` | `listKiosks()`, `listKioskAccounts()`, `listKioskAccounts("STAFF")` | Kiosk tablosu (Ad · Durum · Son sinyal · WhatsApp "Açık"/"Kapalı" + aç/kapat düğmesi (`toggleKioskWhatsAppAction`) · Devre dışı bırak/Etkinleştir + Sil), "Yeni kiosk" formu, "Kiosk tablet hesapları" tablosu (Ad · E-posta · şifre sıfırlama formu) + "Yeni kiosk hesabı" formu; aynı yapıda "Görevli hesapları" + "Yeni görevli hesabı" (`AddKioskAccountForm role="STAFF"`) |
 | `/denemeler` | `(panel)/denemeler/page.tsx` | `listScanAttempts(true, 300)` | "Reddedilen okutmalar": Zaman · Öğrenci · Kiosk · Neden (kod rozeti + `REJECT_MESSAGES` açıklaması) · BLE ("doğru"/"hatalı" + " · -60 dBm", jeton yoksa "yok") |
 | `/whatsapp` | `(panel)/whatsapp/page.tsx` | `countWhatsAppMessages()`, `listWhatsAppMessages(PAGE_SIZE, offset)` | Sayfa başına 50 kayıt (`?sayfa=N`, `Pagination`). Açıklama: `mock` ise "Test modu: WhatsApp mesajları gerçekten gönderilmez, yalnızca burada ve sunucu konsolunda görünür." değilse "Sağlayıcı: …". Tablo: Zaman · Öğrenci · Telefon · Mesaj · Durum (FAILED kırmızı, QUEUED sarı, diğerleri yeşil) |
 | `/geri-bildirimler` | `(panel)/geri-bildirimler/page.tsx` | `listFeedbacks()` | "Geri bildirimler": iki bölüm **Yapılacak** ve **Tamamlandı** (sayılarıyla). Her kayıt: öğrenci adı soyadı, sınıf, telefon, gönderim zamanı, mesaj; Yapılacak'ta **Tamamlandı** düğmesi (`completeFeedbackAction`) kaydı alt bölüme taşır, Tamamlandı'da tamamlanma zamanı |
 | `/denetim` | `(panel)/denetim/page.tsx` | `listAudit(300)` | Zaman · Kim (`adminName ?? "Öğrenci uygulaması"`) · İşlem · Kayıt (`entity · entityId`) · Ayrıntı (`afterValue` JSON, tek satır kısaltılmış) |
 
-Menü (`NavLinks.tsx`, bu sırayla): Canlı durum `/` · Giriş-çıkışlar `/hareketler` · Öğrenciler `/ogrenciler` · Kiosklar `/kiosklar` · Reddedilen okutmalar `/denemeler` · WhatsApp kayıtları `/whatsapp` · Geri bildirimler `/geri-bildirimler` · Denetim kaydı `/denetim`. Aktif bağlantı: `/` için tam eşleşme, diğerleri `startsWith`. İkon yolları referanstaki `NavLinks.tsx`'ten alınır.
+Menü (`NavLinks.tsx`, bu sırayla; görevliye yalnızca Öğrenciler): Canlı durum `/` · Giriş-çıkışlar `/hareketler` · Öğrenciler `/ogrenciler` · Günlük rapor `/raporlar` · Kiosklar `/kiosklar` · Reddedilen okutmalar `/denemeler` · WhatsApp kayıtları `/whatsapp` · Geri bildirimler `/geri-bildirimler` · Denetim kaydı `/denetim`. Aktif bağlantı: `/` için tam eşleşme, diğerleri `startsWith`. İkon yolları referanstaki `NavLinks.tsx`'ten alınır.
 
 Tarih/saat gösterimi her yerde `formatDateTime(iso)` (`src/lib/whatsapp.ts`).
 
@@ -222,20 +229,21 @@ Tarih/saat gösterimi her yerde `formatDateTime(iso)` (`src/lib/whatsapp.ts`).
 | `resetPasswordAction(form)` | `studentId` | `resetStudentPassword` | `PASSWORD_RESET` (student) | `/ogrenciler` | Cihaz bağlı kalır |
 | `resetDeviceAction(form)` | `studentId` | `resetStudentDevice(id, admin.id)` | `DEVICE_RESET` (student) | `/ogrenciler` | Cihaz REVOKED + şifre silinir |
 | `createStudentAction(prev, form)` | `schoolNo, firstName, lastName, className, phone, email (isteğe bağlı), guardian1Name, guardian1Phone, guardian2Name, guardian2Phone` | `createStudent` (telefon `phoneField` ile çevrilir) | `STUDENT_CREATED` (student) `{ phone }` | `/ogrenciler` | Dönüş `{ error?, ok? }`; zod hatası → "Lütfen zorunlu alanları doğru doldurun."; e-posta/telefon tekrarı → Türkçe mesaj; diğer hatalar → "Kayıt oluşturulamadı." (ayrıntı yalnızca sunucu logunda, `[db]`); adı yazılan velinin telefonu yoksa / iki veli telefonu aynıysa Türkçe mesaj |
+| `updateStudentAction(prev, form)` | `studentId` + `createStudentAction` alanları | `updateStudent` | `STUDENT_UPDATED` (student) before/after `{ name, schoolNo, className, phone, email }` | `/`, `/ogrenciler`, `/hareketler` | Aynı doğrulama ve hata mesajları; öğrenci yoksa "Öğrenci bulunamadı."; başarıda `/ogrenciler`'e yönlendirir |
 | `importStudentsAction(prev, form)` | `file` (CSV, UTF-8) | `findTakenStudentPhones` + `createStudents` (tek transaction) | her öğrenci için `STUDENT_CREATED` `{ phone, source: "csv" }` | `/ogrenciler` | Dönüş `{ error?, ok?, count? }`; önce tüm satırlar doğrulanır (zorunlu alanlar, telefon biçimi, dosya içinde/veritabanında tekrar), tek hata varsa hiçbir öğrenci eklenmez ve satır numaralı hatalar (ilk 10) gösterilir |
 | `deleteStudentAction(form)` | `studentId` | `deleteStudent` (cihaz, giriş-çıkış ve WhatsApp kayıtları CASCADE silinir; başka öğrenciye bağlı olmayan veliler de silinir) | `STUDENT_DELETED` (student) before `{ name, schoolNo, className, phone }`, after `null` | `/`, `/ogrenciler`, `/hareketler` | Öğrenci yoksa çık |
-| `manualEventAction(form)` | `studentId, kioskId, direction, note` | `getStudent` + `getKiosk` + `lastEventForStudent` + `manualEvent(studentId, kiosk, direction, note)` (scan.ts) | `MANUAL_EVENT` (attendance_event) `{ direction, kioskId, note }` | `/`, `/ogrenciler`, `/hareketler` | Not boşsa "Manuel kayıt"; yön o kapıdaki durumla aynıysa sessizce çık |
+| `manualEventAction(form)` | `studentId, kioskId, direction, note` | `getStudent` + `getKiosk` + `lastEventForStudent` + `manualEvent(studentId, kiosk, direction, note)` (scan.ts) | `MANUAL_EVENT` (attendance_event) `{ direction, kioskId, note }` | `/`, `/ogrenciler`, `/hareketler` | ADMIN veya STAFF (`requirePanelUser`). Not boşsa "Manuel kayıt"; yön o kapıdaki durumla aynıysa sessizce çık |
 | `createKioskAction(form)` | `name` | `createKiosk(name)` | `KIOSK_CREATED` (kiosk) `{ name }` | `/kiosklar` | Ad boşsa çık |
 | `toggleKioskAction(form)` | `kioskId, status` | `setKioskStatus` | `KIOSK_STATUS` (kiosk) `{ status }` | `/kiosklar` | |
 | `toggleKioskWhatsAppAction(form)` | `kioskId, whatsappEnabled ("true"/"false")` | `setKioskWhatsApp` | `KIOSK_WHATSAPP` (kiosk) `{ whatsappEnabled }` | `/kiosklar` | Kapalıyken giriş-çıkış kaydı tutulur, veliye mesaj yazılmaz |
 | `deleteKioskAction(form)` | `kioskId` | `getKiosk` + `deleteKiosk` | `KIOSK_DELETED` (kiosk) before `{ name, status }`, after `null` | `/kiosklar` | Kiosk yoksa çık |
 | `completeFeedbackAction(form)` | `feedbackId` | `completeFeedback(id, admin.id)` (yalnızca `TODO` olanı `DONE` yapar) | `FEEDBACK_COMPLETED` (feedback) before `{ status: "TODO" }`, after `{ status: "DONE" }` | `/geri-bildirimler` | Zaten tamamlandıysa çık |
-| `createKioskAccountAction(prev, form)` | `fullName, email, password` | `findAdminByEmail` + `createKioskAccount(fullName, email, bcrypt.hash(pw,10))` | `KIOSK_ACCOUNT_CREATED` (admin_user) `{ email }` | `/kiosklar` | zod: "Ad zorunlu.", "Geçerli bir e-posta girin.", "Şifre en az 10 karakter olmalı."; e-posta varsa "Bu e-posta zaten kayıtlı." |
-| `resetKioskAccountPasswordAction(prev, form)` | `accountId, password` | `setKioskAccountPassword` | `KIOSK_ACCOUNT_PASSWORD_RESET` (admin_user) | `/kiosklar` | <10 → "Şifre en az 10 karakter olmalı."; bulunamazsa "Kiosk hesabı bulunamadı." |
+| `createKioskAccountAction(prev, form)` | `fullName, email, password, role ("KIOSK"\|"STAFF", yoksa KIOSK)` | `findAdminByEmail` + `createKioskAccount(fullName, email, bcrypt.hash(pw,10), role)` | `KIOSK_ACCOUNT_CREATED` / `STAFF_ACCOUNT_CREATED` (admin_user) `{ email }` | `/kiosklar` | zod: "Ad zorunlu.", "Geçerli bir e-posta girin.", "Şifre en az 10 karakter olmalı."; e-posta varsa "Bu e-posta zaten kayıtlı."; şema henüz STAFF'ı tanımıyorsa (23514) "Görevli hesabı için veritabanı henüz hazır değil. Proje sahibinin şemayı güncellemesi gerekiyor." |
+| `resetKioskAccountPasswordAction(prev, form)` | `accountId, password` | `setKioskAccountPassword` (KIOSK veya STAFF) | `KIOSK_ACCOUNT_PASSWORD_RESET` (admin_user) | `/kiosklar` | <10 → "Şifre en az 10 karakter olmalı."; bulunamazsa "Hesap bulunamadı." |
 
 `src/app/login/actions.ts`: `loginAction(prev, form)` (audit `WEB_LOGIN`, entity `admin_user`) ve `logoutAction()`.
 
-**Tüm audit işlem adları:** `WEB_LOGIN, KIOSK_LOGIN, KIOSK_START, PASSWORD_CREATED (adminUserId null), PASSWORD_RESET, DEVICE_RESET, STUDENT_CREATED, STUDENT_DELETED, MANUAL_EVENT, KIOSK_CREATED, KIOSK_STATUS, KIOSK_WHATSAPP, KIOSK_DELETED, KIOSK_ACCOUNT_CREATED, KIOSK_ACCOUNT_PASSWORD_RESET, FEEDBACK_COMPLETED`. Başka ad uydurulmaz.
+**Tüm audit işlem adları:** `WEB_LOGIN, KIOSK_LOGIN, KIOSK_START, PASSWORD_CREATED (adminUserId null), PASSWORD_RESET, DEVICE_RESET, STUDENT_CREATED, STUDENT_UPDATED, STUDENT_DELETED, MANUAL_EVENT, KIOSK_CREATED, KIOSK_STATUS, KIOSK_WHATSAPP, KIOSK_DELETED, KIOSK_ACCOUNT_CREATED, STAFF_ACCOUNT_CREATED, KIOSK_ACCOUNT_PASSWORD_RESET, FEEDBACK_COMPLETED`. Başka ad uydurulmaz.
 
 ### 4.3 Tasarım
 
@@ -268,7 +276,7 @@ Tarih/saat gösterimi her yerde `formatDateTime(iso)` (`src/lib/whatsapp.ts`).
 | set-password | 400 `VALIDATION` (zod) | Şifre en az 8 karakter olmalı. (issues içinde) |
 | set-password | `BindError` kodu → 404/409/409/403 | `BindError` mesajı (repo.ts'te hazır) |
 | login (öğrenci) | 401 `BAD_CREDENTIALS` | Telefon numarası veya şifre hatalı. |
-| admin login | 401 `BAD_CREDENTIALS` | E-posta veya şifre hatalı. |
+| admin login | 401 `BAD_CREDENTIALS` | E-posta veya şifre hatalı. (STAFF hesabına da aynı yanıt) |
 | login (öğrenci) | 403 `WRONG_DEVICE` | Hesabınız başka bir cihaza bağlı. Telefon değiştirdiyseniz okul yönetiminden cihaz sıfırlaması isteyin. |
 | me | 401 `DEVICE_REVOKED` | Bu cihazın bağlantısı kaldırılmış. Tekrar kayıt olmanız gerekiyor. |
 | me | 404 `NOT_FOUND` | Öğrenci bulunamadı. |

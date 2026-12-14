@@ -8,6 +8,7 @@ const links: { href: string; label: string; icon: IconName }[] = [
   { href: "/", label: "Canlı durum", icon: "dashboard" },
   { href: "/hareketler", label: "Giriş-çıkışlar", icon: "arrowUpDown" },
   { href: "/ogrenciler", label: "Öğrenciler", icon: "users" },
+  { href: "/raporlar", label: "Günlük rapor", icon: "chart" },
   { href: "/kiosklar", label: "Kiosklar", icon: "qr" },
   { href: "/denemeler", label: "Reddedilen okutmalar", icon: "shieldAlert" },
   { href: "/whatsapp", label: "WhatsApp kayıtları", icon: "message" },
@@ -15,11 +16,12 @@ const links: { href: string; label: string; icon: IconName }[] = [
   { href: "/denetim", label: "Denetim kaydı", icon: "clipboard" },
 ];
 
-export function NavLinks() {
+// Görevli (STAFF) yalnızca Öğrenciler sayfasını görür; diğer sayfalar sunucuda da ADMIN'e kilitlidir.
+export function NavLinks({ staff }: { staff: boolean }) {
   const path = usePathname();
   return (
     <nav aria-label="Panel menüsü" className="flex gap-0.5 overflow-x-auto px-2 pb-2 md:flex-col md:px-4 md:pb-4">
-      {links.map((l) => {
+      {links.filter((l) => !staff || l.href === "/ogrenciler").map((l) => {
         const active = l.href === "/" ? path === "/" : path.startsWith(l.href);
         return (
           <Link

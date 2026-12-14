@@ -123,7 +123,8 @@ export interface Permission {
   note: string | null;
 }
 
-export type AdminRole = "ADMIN" | "KIOSK";
+/** STAFF: görevli — panelde yalnızca Öğrenciler sayfası ve manuel giriş-çıkış. */
+export type AdminRole = "ADMIN" | "KIOSK" | "STAFF";
 
 export interface AdminUser {
   id: string;

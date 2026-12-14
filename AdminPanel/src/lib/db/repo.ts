@@ -6,6 +6,7 @@ import { randomBytes } from "crypto";
 import type { PoolClient } from "pg";
 import { camel, insertRow, q, tx } from "./pg";
 import type {
+  AdminRole,
   AdminUser,
   AttendanceEvent,
   AuditLog,
@@ -48,7 +49,8 @@ export async function listStudents(): Promise<StudentRow[]> {
     ),
     q<Device>("SELECT * FROM devices WHERE status = 'ACTIVE'"),
   ]);
-  students.sort((a, b) => a.className.localeCompare(b.className) || a.lastName.localeCompare(b.lastName, "tr"));
+  // numeric: "9-A" "10-A"dan önce gelir.
+  students.sort((a, b) => a.className.localeCompare(b.className, "tr", { numeric: true }) || a.lastName.localeCompare(b.lastName, "tr"));
   return students.map((s) => ({
     ...s,
     guardians: guardians.filter((g) => g.studentId === s.id),
@@ -103,6 +105,53 @@ export function createStudents(inputs: NewStudent[]): Promise<Student[]> {
     const students: Student[] = [];
     for (const input of inputs) students.push(await insertStudent(c, input));
     return students;
+  });
+}
+
+/** Öğrencinin velileri; düzenleme formu ve updateStudent aynı sırayı (id) kullanır. */
+export function listStudentGuardians(studentId: string): Promise<Guardian[]> {
+  return q<Guardian>(
+    "SELECT g.* FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id WHERE sg.student_id = $1 ORDER BY g.id",
+    [studentId],
+  );
+}
+
+/**
+ * Öğrenci bilgilerini günceller (şifre, cihaz ve durum değişmez). Veliler yerinde güncellenir: veli satırı silinseydi
+ * WhatsApp geçmişi de silinirdi (wp_messages FK CASCADE). Fazla kalan veli yalnızca öğrenciden ayrılır.
+ * Öğrenci yoksa null döner; telefon başka öğrencideyse insertStudent ile aynı hatayı fırlatır.
+ */
+export function updateStudent(id: string, input: NewStudent): Promise<{ before: Student; after: Student } | null> {
+  return tx(async (c) => {
+    const beforeRow = (await c.query("SELECT * FROM students WHERE id = $1 FOR UPDATE", [id])).rows[0];
+    if (!beforeRow) return null;
+    const dup = await c.query("SELECT 1 FROM students WHERE phone = $1 AND id <> $2", [input.phone, id]);
+    if (dup.rows.length) throw new Error("Bu telefon numarası ile kayıtlı bir öğrenci var.");
+    const afterRow = (
+      await c.query(
+        `UPDATE students SET school_no = $2, first_name = $3, last_name = $4, email = $5, phone = $6, class_name = $7
+         WHERE id = $1 RETURNING *`,
+        [id, input.schoolNo.trim(), input.firstName.trim(), input.lastName.trim(), input.email?.trim().toLowerCase() || null, input.phone, input.className.trim()],
+      )
+    ).rows[0];
+    const current = (
+      await c.query("SELECT sg.guardian_id FROM student_guardians sg WHERE sg.student_id = $1 ORDER BY sg.guardian_id", [id])
+    ).rows.map((r) => r.guardian_id as string);
+    // shortcut: veli satırı yerinde güncellenir; panel veliyi öğrenciler arasında paylaştırmaz (insertStudent hep yenisini açar).
+    // Veritabanında elle iki öğrenciye bağlanmış bir veli olursa düzenleme ikisini de değiştirir; o zaman paylaşılan veliye yeni satır açılmalı.
+    for (const [i, g] of input.guardians.entries()) {
+      const fullName = g.fullName.trim() || "Veli";
+      if (current[i]) {
+        await c.query("UPDATE guardians SET full_name = $2, phone = $3 WHERE id = $1", [current[i], fullName, g.phone]);
+        continue;
+      }
+      const guardian: Guardian = { id: newId("gua"), fullName, phone: g.phone };
+      await insertRow(c, "guardians", guardian);
+      await insertRow(c, "student_guardians", { studentId: id, guardianId: guardian.id, relation: "Veli", notifyEntry: true, notifyExit: true });
+    }
+    const removed = current.slice(input.guardians.length);
+    if (removed.length) await c.query("DELETE FROM student_guardians WHERE student_id = $1 AND guardian_id = ANY($2)", [id, removed]);
+    return { before: camel<Student>(beforeRow), after: camel<Student>(afterRow) };
   });
 }
 
@@ -206,20 +255,23 @@ export async function getAdmin(id: string): Promise<AdminUser | null> {
   return first(await q<AdminUser>("SELECT * FROM admin_users WHERE id = $1", [id]));
 }
 
-/** Kiosk tableti hesapları (şifre özeti olmadan). */
-export function listKioskAccounts(): Promise<Pick<AdminUser, "id" | "fullName" | "email">[]> {
-  return q("SELECT id, full_name, email FROM admin_users WHERE role = 'KIOSK' ORDER BY full_name");
+/** Panelden yönetilen hesap rolleri: kiosk tableti ve görevli. ADMIN panelden açılmaz/değiştirilmez. */
+export type ManagedRole = Extract<AdminRole, "KIOSK" | "STAFF">;
+
+/** Kiosk tableti (veya görevli) hesapları (şifre özeti olmadan). */
+export function listKioskAccounts(role: ManagedRole = "KIOSK"): Promise<Pick<AdminUser, "id" | "fullName" | "email">[]> {
+  return q("SELECT id, full_name, email FROM admin_users WHERE role = $1 ORDER BY full_name", [role]);
 }
 
-export async function createKioskAccount(fullName: string, email: string, passwordHash: string): Promise<AdminUser> {
-  const account: AdminUser = { id: newId("adm"), fullName: fullName.trim(), email: email.trim(), role: "KIOSK", passwordHash, twoFactorEnabled: false };
+export async function createKioskAccount(fullName: string, email: string, passwordHash: string, role: ManagedRole = "KIOSK"): Promise<AdminUser> {
+  const account: AdminUser = { id: newId("adm"), fullName: fullName.trim(), email: email.trim(), role, passwordHash, twoFactorEnabled: false };
   await tx((c) => insertRow(c, "admin_users", account));
   return account;
 }
 
-/** Yalnızca KIOSK rolündeki hesabın şifresini değiştirir; hesap yoksa false döner. */
+/** Yalnızca KIOSK veya STAFF rolündeki hesabın şifresini değiştirir (ADMIN asla); hesap yoksa false döner. */
 export async function setKioskAccountPassword(id: string, passwordHash: string): Promise<boolean> {
-  const rows = await q("UPDATE admin_users SET password_hash = $2 WHERE id = $1 AND role = 'KIOSK' RETURNING id", [id, passwordHash]);
+  const rows = await q("UPDATE admin_users SET password_hash = $2 WHERE id = $1 AND role IN ('KIOSK', 'STAFF') RETURNING id", [id, passwordHash]);
   return rows.length > 0;
 }
 
@@ -298,6 +350,24 @@ export function listDoorPresence(): Promise<{ studentId: string; kioskId: string
      FROM attendance_events
      WHERE kiosk_id IS NOT NULL
      ORDER BY student_id, kiosk_id, occurred_at DESC`,
+  );
+}
+
+export type OutTodayRow = Pick<Student, "firstName" | "lastName" | "className" | "schoolNo"> & { studentId: string; kioskId: string; kioskName: string; occurredAt: string };
+
+/** Bugün (Türkiye saati) bir kapıdan çıkıp o kapıda henüz giriş yapmamış aktif öğrenciler; kapı başına bir satır. */
+export function listOutToday(): Promise<OutTodayRow[]> {
+  return q(
+    `WITH last AS (
+       SELECT DISTINCT ON (student_id, kiosk_id) student_id, kiosk_id, direction, occurred_at
+       FROM attendance_events WHERE kiosk_id IS NOT NULL
+       ORDER BY student_id, kiosk_id, occurred_at DESC
+     )
+     SELECT l.student_id, l.kiosk_id, l.occurred_at, k.name AS kiosk_name, s.first_name, s.last_name, s.class_name, s.school_no
+     FROM last l JOIN students s ON s.id = l.student_id JOIN kiosks k ON k.id = l.kiosk_id
+     WHERE l.direction = 'OUT' AND s.is_active
+       AND l.occurred_at >= (date_trunc('day', now() AT TIME ZONE 'Europe/Istanbul') AT TIME ZONE 'Europe/Istanbul')
+     ORDER BY l.occurred_at`,
   );
 }
 
@@ -396,7 +466,7 @@ export async function reviewEvent(eventId: string, status: AttendanceEvent["revi
 export type EventRow = AttendanceEvent & { student: Pick<Student, "id" | "firstName" | "lastName" | "className" | "schoolNo">; kioskName: string | null };
 
 export async function listEvents(
-  filter: { studentId?: string; review?: AttendanceEvent["reviewStatus"]; onlyFlagged?: boolean; kioskId?: string; since?: string; limit?: number; offset?: number } = {},
+  filter: { studentId?: string; review?: AttendanceEvent["reviewStatus"]; onlyFlagged?: boolean; kioskId?: string; since?: string; day?: string; limit?: number; offset?: number } = {},
 ): Promise<EventRow[]> {
   const where: string[] = [];
   const params: unknown[] = [];
@@ -409,6 +479,11 @@ export async function listEvents(
   if (filter.onlyFlagged) where.push("(e.review_status = 'SUSPICIOUS' OR e.source <> 'APP')");
   if (filter.kioskId) add("e.kiosk_id = ?", filter.kioskId);
   if (filter.since) add("e.occurred_at > ?", filter.since);
+  // day: "YYYY-MM-DD", Türkiye saatine göre o günün tamamı (Günlük rapor).
+  if (filter.day) {
+    add("e.occurred_at >= (?::date::timestamp AT TIME ZONE 'Europe/Istanbul')", filter.day);
+    add("e.occurred_at < ((?::date + 1)::timestamp AT TIME ZONE 'Europe/Istanbul')", filter.day);
+  }
   params.push(filter.limit ?? 200, filter.offset ?? 0);
   const rows = await q<AttendanceEvent & { sFirstName: string; sLastName: string; sClassName: string; sSchoolNo: string; kioskName: string | null }>(
     `SELECT e.*, s.first_name AS s_first_name, s.last_name AS s_last_name, s.class_name AS s_class_name, s.school_no AS s_school_no, k.name AS kiosk_name

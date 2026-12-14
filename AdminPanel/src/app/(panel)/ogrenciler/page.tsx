@@ -1,13 +1,18 @@
-// Öğrenciler: liste (sınıf + soyada göre), kapı bazında durum + manuel giriş-çıkış, arama, cihaz/şifre sıfırlama, öğrenci silme, yeni öğrenci formu ve CSV ile toplu ekleme.
+// Öğrenciler: seviye sekmeleri (Hazırlık, 9, 10 …) içinde şube şube liste, sayfalama, tüm şubelerde arama, kapı bazında durum +
+// manuel giriş-çıkış, düzenleme, cihaz/şifre sıfırlama, öğrenci silme, yeni öğrenci formu ve CSV ile toplu ekleme.
+// Görevli (STAFF) yalnızca listeyi ve manuel giriş-çıkış düğmelerini görür (diğer işlemler sunucuda da ADMIN'e kilitli).
 // Tasarım: .superdesign (Superdesign taslağı "Öğrenciler — DOQR palette redesign"); tablo 1280px genişlikte yatay taşmadan sığar.
+import Link from "next/link";
 import { Icon } from "@/components/Icon";
+import { PAGE_SIZE, Pagination, pageFrom } from "@/components/Pagination";
+import { classLabel, compareGrades, gradeOf, groupByClass } from "@/lib/classes";
 import { listDoorPresence, listKiosks, listStudents, type StudentRow } from "@/lib/db/repo";
 import type { Direction, Kiosk } from "@/lib/db/types";
-import { requireWebAdmin } from "@/lib/session";
+import { requirePanelUser } from "@/lib/session";
 import { formatDateTime } from "@/lib/whatsapp";
 import { deleteStudentAction, manualEventAction, resetDeviceAction, resetPasswordAction } from "../actions";
 import DeleteStudentButton from "./DeleteStudentButton";
-import { AddStudentForm, ImportStudentsForm } from "./StudentForms";
+import { ImportStudentsForm, StudentForm } from "./StudentForms";
 
 export const dynamic = "force-dynamic";
 
@@ -24,12 +29,30 @@ function displayPhone(phone: string | null): string {
   return phone?.replace(/^\+90(\d{3})(\d{3})(\d{2})(\d{2})$/, "+90 $1 $2 $3 $4") ?? "";
 }
 
-export default async function StudentsPage({ searchParams }: { searchParams: Promise<{ q?: string | string[] }> }) {
-  await requireWebAdmin();
-  const { q } = await searchParams;
-  const query = (Array.isArray(q) ? q[0] : q)?.trim() ?? "";
+// Sekme adı: "9" → "9. sınıf", sayı olmayan seviye (Hazırlık) olduğu gibi.
+const gradeLabel = (grade: string) => (/^\d+$/.test(grade) ? `${grade}. sınıf` : grade);
+
+type Params = { q?: string | string[]; sinif?: string | string[]; sayfa?: string | string[] };
+
+export default async function StudentsPage({ searchParams }: { searchParams: Promise<Params> }) {
+  const user = await requirePanelUser();
+  const isAdmin = user.role === "ADMIN";
+  const params = await searchParams;
+  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
+  const query = one(params.q).trim();
   const [allStudents, kiosks, presence] = await Promise.all([listStudents(), listKiosks(), listDoorPresence()]);
-  const students = query ? allStudents.filter((s) => matches(s, query)) : allStudents;
+  const grades = [...new Set(allStudents.map((s) => gradeOf(s.className)))].sort(compareGrades);
+  const grade = grades.includes(one(params.sinif)) ? one(params.sinif) : (grades[0] ?? "");
+  // Arama sekmeden bağımsızdır: tüm şubelerde arar.
+  const filtered = query ? allStudents.filter((s) => matches(s, query)) : allStudents.filter((s) => gradeOf(s.className) === grade);
+  // Soyada göre sıralanıp gruplanır: farklı yazılmış aynı şube ("12-a", "12/A") tek listede sıralı görünür.
+  const byLastName = [...filtered].sort((a, b) => a.lastName.localeCompare(b.lastName, "tr") || a.firstName.localeCompare(b.firstName, "tr"));
+  const students = groupByClass(byLastName).flatMap(([, group]) => group);
+  const { page, totalPages, offset } = pageFrom(params.sayfa, students.length);
+  const pageGroups = groupByClass(students.slice(offset, offset + PAGE_SIZE));
+  const classSize = (label: string) => students.filter((s) => classLabel(s.className) === label).length;
+  const listPath = query ? `/ogrenciler?q=${encodeURIComponent(query)}` : `/ogrenciler?sinif=${encodeURIComponent(grade)}`;
+  const columns = isAdmin ? 5 : 2;
   const doors = kiosks.filter((k) => k.status === "ACTIVE");
   const doorStatus = (studentId: string, kioskId: string) => presence.find((p) => p.studentId === studentId && p.kioskId === kioskId)?.direction ?? null;
   return (
@@ -39,9 +62,16 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
           <h1 className="page-title">Öğrenciler</h1>
           <span className="inline-flex h-6 items-center rounded-full bg-slate-100 px-2.5 text-[13px] font-bold text-slate-600 tabular-nums">{allStudents.length}</span>
         </div>
-        <p className="page-sub">
-          Öğrenciler uygulamada kayıt olamaz; yalnızca burada tanımlanan telefon numaraları giriş yapabilir. Öğrenci ilk girişte şifresini oluşturur ve hesabı o telefona bağlanır. Şifresini unutan öğrenci için <b>Şifreyi sıfırla</b>, telefon değiştiren öğrenci için <b>Cihazı sıfırla</b>.
-        </p>
+        {isAdmin ? (
+          <p className="page-sub">
+            Öğrenciler uygulamada kayıt olamaz; yalnızca burada tanımlanan telefon numaraları giriş yapabilir. Öğrenci ilk girişte şifresini oluşturur ve hesabı o telefona bağlanır. Şifresini unutan
+            öğrenci için <b>Şifreyi sıfırla</b>, telefon değiştiren öğrenci için <b>Cihazı sıfırla</b>.
+          </p>
+        ) : (
+          <p className="page-sub">
+            Telefonunu unutan öğrenci için ilgili kapıda <b>Giriş</b> veya <b>Çıkış</b> düğmesiyle manuel kayıt yapın.
+          </p>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -55,24 +85,45 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
             Ara
           </button>
           {query && (
-            <a href="/ogrenciler" className="btn btn-secondary">
+            <Link href="/ogrenciler" className="btn btn-secondary">
               <Icon name="x" />
               Temizle
-            </a>
+            </Link>
           )}
-          {query && <span className="text-sm text-slate-500 tabular-nums">{students.length} / {allStudents.length} öğrenci</span>}
+          {query && (
+            <span className="text-sm text-slate-500 tabular-nums">
+              {students.length} / {allStudents.length} öğrenci
+            </span>
+          )}
         </form>
-        <div className="flex items-center gap-3">
-          <a href="#csv-ile-ekle" className="btn btn-secondary">
-            <Icon name="upload" />
-            CSV yükle
-          </a>
-          <a href="#yeni-ogrenci" className="btn btn-primary">
-            <Icon name="userPlus" />
-            Öğrenci ekle
-          </a>
-        </div>
+        {isAdmin && (
+          <div className="flex items-center gap-3">
+            <a href="#csv-ile-ekle" className="btn btn-secondary">
+              <Icon name="upload" />
+              CSV yükle
+            </a>
+            <a href="#yeni-ogrenci" className="btn btn-primary">
+              <Icon name="userPlus" />
+              Öğrenci ekle
+            </a>
+          </div>
+        )}
       </div>
+
+      {!query && grades.length > 0 && (
+        <nav aria-label="Sınıf seviyeleri" className="flex gap-1 overflow-x-auto border-b border-slate-200">
+          {grades.map((g) => (
+            <Link
+              key={g}
+              href={`/ogrenciler?sinif=${encodeURIComponent(g)}`}
+              aria-current={g === grade ? "page" : undefined}
+              className={`-mb-px border-b-2 px-4 py-2.5 text-sm whitespace-nowrap ${g === grade ? "border-brand-600 font-bold text-brand-800" : "border-transparent font-medium text-slate-500 hover:text-slate-900"}`}
+            >
+              {gradeLabel(g)} <span className="text-slate-400 tabular-nums">{allStudents.filter((s) => gradeOf(s.className) === g).length}</span>
+            </Link>
+          ))}
+        </nav>
+      )}
 
       {/* Dar ekranda (tablet/telefon) tablo kart içinde kayar; masaüstünde sütunlar sığacak şekilde daraltıldı. */}
       <div className="card overflow-x-auto">
@@ -80,105 +131,126 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
           <thead>
             <tr>
               <th>Öğrenci</th>
-              <th>Veliler</th>
+              {isAdmin && <th>Veliler</th>}
               <th>Kapı durumu</th>
-              <th>Cihaz</th>
-              <th className="text-right">İşlemler</th>
+              {isAdmin && <th>Cihaz</th>}
+              {isAdmin && <th className="text-right">İşlemler</th>}
             </tr>
           </thead>
-          <tbody>
-            {students.map((s) => (
-              <tr key={s.id} className="hover:bg-slate-50">
-                <td>
-                  <div className="font-bold whitespace-nowrap">
-                    {s.firstName} {s.lastName}
-                  </div>
-                  <div className="mt-0.5 text-[13px] whitespace-nowrap text-slate-500">
-                    {s.className} · No {s.schoolNo}
-                  </div>
-                  <div className="mt-1 text-[13px] whitespace-nowrap text-slate-600 tabular-nums">{displayPhone(s.phone)}</div>
-                </td>
-                <td className="text-[13px]">
-                  {s.guardians.length === 0 && <span className="text-slate-400">—</span>}
-                  <div className="space-y-1.5">
-                    {s.guardians.map((g) => (
-                      <div key={g.id}>
-                        <div className="font-medium text-slate-900">{g.fullName}</div>
-                        <div className="whitespace-nowrap text-slate-500 tabular-nums">{displayPhone(g.phone)}</div>
-                      </div>
-                    ))}
-                  </div>
-                </td>
-                <td>
-                  <div className="space-y-2">
-                    {doors.length === 0 && <span className="text-xs text-slate-400">Kiosk yok</span>}
-                    {doors.map((k) => (
-                      <DoorStatus key={k.id} studentId={s.id} kiosk={k} status={doorStatus(s.id, k.id)} />
-                    ))}
-                  </div>
-                </td>
-                <td>
-                  {s.activeDevice ? (
-                    <div>
-                      <div className="text-[13px] font-medium">{s.activeDevice.platform === "ios" ? "iPhone" : s.activeDevice.platform === "android" ? "Android" : s.activeDevice.platform}</div>
-                      <div className="mt-0.5 text-xs whitespace-nowrap text-slate-500 tabular-nums">{formatDateTime(s.activeDevice.boundAt)}</div>
-                    </div>
-                  ) : (
-                    <span className="badge bg-slate-100 text-slate-500">Henüz giriş yapmadı</span>
-                  )}
-                  {s.activeDevice && !s.passwordHash && (
-                    <div className="mt-1">
-                      <span className="badge bg-amber-50 text-amber-700">Yeni şifre bekleniyor</span>
-                    </div>
-                  )}
-                </td>
-                <td>
-                  <div className="flex items-center justify-end gap-1">
-                    {s.passwordHash && (
-                      <form action={resetPasswordAction}>
-                        <input type="hidden" name="studentId" value={s.id} />
-                        <button className="btn-icon" title="Şifreyi sıfırla: şifre silinir, telefon bağlı kalır. Öğrenci aynı telefonda yeni şifre oluşturur." aria-label="Şifreyi sıfırla">
-                          <Icon name="key" className="h-[18px] w-[18px]" />
-                        </button>
-                      </form>
-                    )}
-                    {s.activeDevice && (
-                      <form action={resetDeviceAction}>
-                        <input type="hidden" name="studentId" value={s.id} />
-                        <button className="btn-icon-danger" title="Cihazı sıfırla: telefon bağlantısı ve şifre silinir; öğrenci yeni telefonunda şifre oluşturur." aria-label="Cihazı sıfırla">
-                          <Icon name="smartphone" className="h-[18px] w-[18px]" />
-                        </button>
-                      </form>
-                    )}
-                    <form action={deleteStudentAction}>
-                      <input type="hidden" name="studentId" value={s.id} />
-                      <DeleteStudentButton name={`${s.firstName} ${s.lastName}`} />
-                    </form>
-                  </div>
+          {pageGroups.map(([className, group]) => (
+            <tbody key={className}>
+              <tr className="bg-slate-50">
+                <td colSpan={columns} className="text-sm font-bold text-slate-700">
+                  {className} <span className="font-medium text-slate-500 tabular-nums">· {classSize(className)} öğrenci</span>
                 </td>
               </tr>
-            ))}
-            {students.length === 0 && (
+              {group.map((s) => (
+                <tr key={s.id} className="hover:bg-slate-50">
+                  <td>
+                    <div className="font-bold whitespace-nowrap">
+                      {s.firstName} {s.lastName}
+                    </div>
+                    <div className="mt-0.5 text-[13px] whitespace-nowrap text-slate-500">
+                      {s.className} · No {s.schoolNo}
+                    </div>
+                    {isAdmin && <div className="mt-1 text-[13px] whitespace-nowrap text-slate-600 tabular-nums">{displayPhone(s.phone)}</div>}
+                  </td>
+                  {isAdmin && (
+                    <td className="text-[13px]">
+                      {s.guardians.length === 0 && <span className="text-slate-400">—</span>}
+                      <div className="space-y-1.5">
+                        {s.guardians.map((g) => (
+                          <div key={g.id}>
+                            <div className="font-medium text-slate-900">{g.fullName}</div>
+                            <div className="whitespace-nowrap text-slate-500 tabular-nums">{displayPhone(g.phone)}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                  )}
+                  <td>
+                    <div className="space-y-2">
+                      {doors.length === 0 && <span className="text-xs text-slate-400">Kiosk yok</span>}
+                      {doors.map((k) => (
+                        <DoorStatus key={k.id} studentId={s.id} kiosk={k} status={doorStatus(s.id, k.id)} />
+                      ))}
+                    </div>
+                  </td>
+                  {isAdmin && (
+                    <td>
+                      {s.activeDevice ? (
+                        <div>
+                          <div className="text-[13px] font-medium">{s.activeDevice.platform === "ios" ? "iPhone" : s.activeDevice.platform === "android" ? "Android" : s.activeDevice.platform}</div>
+                          <div className="mt-0.5 text-xs whitespace-nowrap text-slate-500 tabular-nums">{formatDateTime(s.activeDevice.boundAt)}</div>
+                        </div>
+                      ) : (
+                        <span className="badge bg-slate-100 text-slate-500">Henüz giriş yapmadı</span>
+                      )}
+                      {s.activeDevice && !s.passwordHash && (
+                        <div className="mt-1">
+                          <span className="badge bg-amber-50 text-amber-700">Yeni şifre bekleniyor</span>
+                        </div>
+                      )}
+                    </td>
+                  )}
+                  {isAdmin && (
+                    <td>
+                      <div className="flex items-center justify-end gap-1">
+                        <Link href={`/ogrenciler/${s.id}`} className="btn-icon" title="Öğrenci bilgilerini düzenle" aria-label="Düzenle">
+                          <Icon name="pencil" className="h-[18px] w-[18px]" />
+                        </Link>
+                        {s.passwordHash && (
+                          <form action={resetPasswordAction}>
+                            <input type="hidden" name="studentId" value={s.id} />
+                            <button className="btn-icon" title="Şifreyi sıfırla: şifre silinir, telefon bağlı kalır. Öğrenci aynı telefonda yeni şifre oluşturur." aria-label="Şifreyi sıfırla">
+                              <Icon name="key" className="h-[18px] w-[18px]" />
+                            </button>
+                          </form>
+                        )}
+                        {s.activeDevice && (
+                          <form action={resetDeviceAction}>
+                            <input type="hidden" name="studentId" value={s.id} />
+                            <button className="btn-icon-danger" title="Cihazı sıfırla: telefon bağlantısı ve şifre silinir; öğrenci yeni telefonunda şifre oluşturur." aria-label="Cihazı sıfırla">
+                              <Icon name="smartphone" className="h-[18px] w-[18px]" />
+                            </button>
+                          </form>
+                        )}
+                        <form action={deleteStudentAction}>
+                          <input type="hidden" name="studentId" value={s.id} />
+                          <DeleteStudentButton name={`${s.firstName} ${s.lastName}`} />
+                        </form>
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          ))}
+          {students.length === 0 && (
+            <tbody>
               <tr>
-                <td colSpan={5} className="py-8 text-center text-sm text-slate-500">
+                <td colSpan={columns} className="py-8 text-center text-sm text-slate-500">
                   {query ? "Aramayla eşleşen öğrenci yok." : "Henüz öğrenci yok."}
                 </td>
               </tr>
-            )}
-          </tbody>
+            </tbody>
+          )}
         </table>
       </div>
+      <Pagination path={listPath} page={page} totalPages={totalPages} total={students.length} />
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <section id="yeni-ogrenci" className="card scroll-mt-6 p-6">
-          <h2 className="section-title mb-5">Yeni öğrenci ekle</h2>
-          <AddStudentForm />
-        </section>
-        <section id="csv-ile-ekle" className="card flex scroll-mt-6 flex-col p-6">
-          <h2 className="section-title mb-5">CSV ile toplu ekle</h2>
-          <ImportStudentsForm />
-        </section>
-      </div>
+      {isAdmin && (
+        <div className="grid gap-6 xl:grid-cols-2">
+          <section id="yeni-ogrenci" className="card scroll-mt-6 p-6">
+            <h2 className="section-title mb-5">Yeni öğrenci ekle</h2>
+            <StudentForm />
+          </section>
+          <section id="csv-ile-ekle" className="card flex scroll-mt-6 flex-col p-6">
+            <h2 className="section-title mb-5">CSV ile toplu ekle</h2>
+            <ImportStudentsForm />
+          </section>
+        </div>
+      )}
     </div>
   );
 }

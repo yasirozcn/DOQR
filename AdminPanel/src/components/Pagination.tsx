@@ -18,7 +18,8 @@ function pageNumbers(page: number, totalPages: number): (number | "…")[] {
 }
 
 export function Pagination({ path, page, totalPages, total }: { path: string; page: number; totalPages: number; total: number }) {
-  const href = (n: number) => (n === 1 ? path : `${path}?sayfa=${n}`);
+  // path arama/sekme parametresi taşıyabilir ("/ogrenciler?sinif=9").
+  const href = (n: number) => (n === 1 ? path : `${path}${path.includes("?") ? "&" : "?"}sayfa=${n}`);
   const first = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const last = Math.min(page * PAGE_SIZE, total);
   return (

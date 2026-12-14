@@ -1,5 +1,6 @@
-// Kiosklar: kiosk listesi (durum, son sinyal, WhatsApp bildirimi, devre dışı bırakma, silme), yeni kiosk ve kiosk tablet hesapları.
+// Kiosklar: kiosk listesi (durum, son sinyal, WhatsApp bildirimi, devre dışı bırakma, silme), yeni kiosk, kiosk tablet hesapları ve görevli hesapları.
 import { listKioskAccounts, listKiosks } from "@/lib/db/repo";
+import type { AdminUser } from "@/lib/db/types";
 import { requireWebAdmin } from "@/lib/session";
 import { formatDateTime } from "@/lib/whatsapp";
 import { createKioskAction, deleteKioskAction, toggleKioskAction, toggleKioskWhatsAppAction } from "../actions";
@@ -17,7 +18,7 @@ function isOnline(lastSeenAt: string | null) {
 
 export default async function KiosksPage() {
   await requireWebAdmin();
-  const [kiosks, accounts] = await Promise.all([listKiosks(), listKioskAccounts()]);
+  const [kiosks, accounts, staffAccounts] = await Promise.all([listKiosks(), listKioskAccounts(), listKioskAccounts("STAFF")]);
   return (
     <div className="space-y-6">
       <div>
@@ -108,34 +109,50 @@ export default async function KiosksPage() {
         <p className="mb-4 mt-1 text-sm text-slate-500">
           Tablette &quot;Yönetici girişi&quot; ile kullanılan hesaplar. Bu hesaplar panele giremez. Şifreler görüntülenemez, yalnızca yenisi verilebilir.
         </p>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Ad</th>
-              <th>E-posta</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {accounts.map((a) => (
-              <tr key={a.id}>
-                <td className="font-bold">{a.fullName}</td>
-                <td className="text-sm">{a.email}</td>
-                <td>
-                  <ResetKioskPasswordForm accountId={a.id} />
-                </td>
-              </tr>
-            ))}
-            {accounts.length === 0 && (
-              <tr>
-                <td colSpan={3} className="text-slate-400">Henüz kiosk hesabı yok.</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+        <AccountsTable accounts={accounts} empty="Henüz kiosk hesabı yok." />
         <h3 className="mb-3 mt-6 text-base font-bold">Yeni kiosk hesabı</h3>
         <AddKioskAccountForm />
       </section>
+
+      <section className="card overflow-x-auto p-5 md:p-6">
+        <h2 className="text-lg font-bold">Görevli hesapları</h2>
+        <p className="mb-4 mt-1 text-sm text-slate-500">
+          Görevli panele girer ama yalnızca Öğrenciler sayfasını görür ve yalnızca manuel giriş-çıkış yapabilir; öğrenci ekleyemez, düzenleyemez, silemez. Kiosk ekranını açamaz.
+        </p>
+        <AccountsTable accounts={staffAccounts} empty="Henüz görevli hesabı yok." />
+        <h3 className="mb-3 mt-6 text-base font-bold">Yeni görevli hesabı</h3>
+        <AddKioskAccountForm role="STAFF" />
+      </section>
     </div>
+  );
+}
+
+function AccountsTable({ accounts, empty }: { accounts: Pick<AdminUser, "id" | "fullName" | "email">[]; empty: string }) {
+  return (
+    <table className="table">
+      <thead>
+        <tr>
+          <th>Ad</th>
+          <th>E-posta</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {accounts.map((a) => (
+          <tr key={a.id}>
+            <td className="font-bold">{a.fullName}</td>
+            <td className="text-sm">{a.email}</td>
+            <td>
+              <ResetKioskPasswordForm accountId={a.id} />
+            </td>
+          </tr>
+        ))}
+        {accounts.length === 0 && (
+          <tr>
+            <td colSpan={3} className="text-slate-400">{empty}</td>
+          </tr>
+        )}
+      </tbody>
+    </table>
   );
 }

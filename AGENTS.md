@@ -80,6 +80,9 @@ Panel (FE) ve uygulama (APP) görevleri, henüz yazılmamış backend parçasın
 | Öğrenci giriş kimliği | e-posta (`students.email`, `POST /student/check-email`, gövdelerde `email`) | **cep telefonu** (`students.phone`, tekil, `+905XXXXXXXXX`; `POST /student/check-phone`, gövdelerde `phone`; `src/lib/phone.ts` yazım biçimlerini çevirir). `students.email` isteğe bağlı bilgi |
 | Hareket inceleme | `/hareketler`'de "Uygun"/"Şüpheli" düğmeleri ve filtreleri, `reviewEventAction`, `EVENT_REVIEWED` denetim kaydı, `ReviewBadge` | **Yok** (karar: Alperen Eser). Kabul edilmiş kayıt sonradan incelenmez; sahte okutma baştan reddedilir: kayıtlı cihaz (`DEVICE_NOT_BOUND`, `BAD_SIGNATURE`), QR süresi (`EXPIRED_QR`), BLE (`BLE_MISSING`, `BLE_MISMATCH` — geliştirmede `BLE_REQUIRED=false`, canlıda `true`). `review_status`/`reviewed_by` şemada kalır, her kayıt `UNREVIEWED` |
 | Örnek veri (`seed.ts`, `@fenbahceleri.test` hesapları) | Boş veritabanına otomatik eklenir | **Yok** — yöneticiler `npm run admin:create`, öğrenciler panelden/veritabanından eklenir |
+| Panel rolleri | `ADMIN`, `KIOSK` | + **`STAFF` (görevli)**: panelde yalnızca Öğrenciler sayfası ve manuel giriş-çıkış; kiosk ekranını açamaz. Hesap panelden (Kiosklar → Görevli hesapları) açılır. Şemada `admin_users_role_check` güncellenir (proje sahibi uygular) |
+| Öğrenciler sayfası | Tek liste, arama | Seviye sekmeleri (Hazırlık, 9, 10 …) içinde şube şube liste, sayfalama (50), arama tüm şubelerde; öğrenci **düzenleme** (`/ogrenciler/[id]`, yalnızca ADMIN) |
+| Canlı durum / rapor | — | Canlı durumda **Bugün çıkıp dönmeyenler** (sınıf sınıf); **Günlük rapor** `/raporlar` (ilk giriş, son çıkış, tüm hareketler; CSV indirme) |
 
 **Değişmeyenler (protokol — dokunmayın):** `FB2`, `BLE_SERVICE_UUID`, BLE yerel ad öneki `"FB"`, panel çerezi `fb_admin`, mobil güvenli depo anahtarları `fb.deviceId / fb.deviceSecret / fb.studentToken / fb.adminToken / fb.boundEmail`, kimlik önekleri (`stu_`, `kiosk_` …).
 
@@ -141,12 +144,12 @@ FenBahceleri_IzmırFen/
 │       ├── lib/
 │       │   ├── db/  pg.ts ✅ · repo.ts ✅ · types.ts ✅              TÜM veritabanı erişimi burada
 │       │   ├── config.ts ⏳ · auth.ts ⏳ · session.ts ⏳ · api.ts ⏳         ayarlar, JWT, panel oturumu, route yardımcıları
-│       │   └── protocol.ts ⏳ · scan.ts ✅ · whatsapp.ts ⏳ · phone.ts ✅       protokol, okutma kuralları, WhatsApp, telefon biçimi
+│       │   └── protocol.ts ⏳ · scan.ts ✅ · whatsapp.ts ⏳ · phone.ts ✅ · classes.ts   protokol, okutma kuralları, WhatsApp, telefon biçimi, sınıf/şube düzeni
 │       ├── components/  AutoRefresh.tsx ⏳ · Badges.tsx ⏳
 │       └── app/
 │           ├── layout.tsx ✅ · globals.css ✅ · page.tsx ✅ (GEÇİCİ) · api/health/ ✅
 │           ├── login/ ⏳                   page · LoginForm · actions
-│           ├── (panel)/ ⏳                 layout · NavLinks · actions · page (Canlı durum) · hareketler · ogrenciler (+StudentForms)
+│           ├── (panel)/ ⏳                 layout · NavLinks · actions · page (Canlı durum) · hareketler · ogrenciler (+StudentForms, [id] düzenleme) · raporlar
 │           │                              kiosklar (+AccountForms, DeleteKioskButton) · denemeler · whatsapp · geri-bildirimler · denetim
 │           └── api/mobile/ ⏳              config · student/{check-phone,set-password,login,me} · scan · feedback · admin/login · kiosks[/:id/{start,feed}]
 │
@@ -280,6 +283,7 @@ Doğrulama hatası: `400 { error, code: "VALIDATION", issues }`. Sık deneme: `4
 - Kiosk eklenir (yalnızca ad; gizli anahtarı sunucu üretir), WhatsApp bildirimi açılır/kapatılır, devre dışı bırakılır/etkinleştirilir veya **kalıcı silinir**. Silinen kioskun geçmiş hareket ve okutma kayıtları korunur (`kiosk_id` NULL olur, FK `ON DELETE SET NULL`).
 - **Kiosk tablet hesabı** = `admin_users` tablosunda `role = 'KIOSK'` olan kullanıcı. Tablette "Yönetici girişi" ile kullanılır, **web paneline giremez**. Panelden yeni hesap açılır (ad, e-posta, şifre **≥ 10** karakter) ve şifresi sıfırlanır (eski şifre gösterilmez; yalnızca yenisi verilir). Tablette açık oturum (180 günlük token) şifre değişince düşmez; bir sonraki girişte yeni şifre gerekir.
 - `ADMIN` rolündeki hesaplar panelden oluşturulmaz; yalnızca `npm run admin:create` ile.
+- **Görevli hesabı** = `role = 'STAFF'`. Panele girer ama yalnızca **Öğrenciler** sayfasını görür ve yalnızca **manuel giriş/çıkış** yapar (öğrenci ekleme/düzenleme/silme, şifre/cihaz sıfırlama yok). Diğer sayfa ve işlemler sunucuda `requireWebAdmin()` ile ADMIN'e kilitlidir; görevli `/ogrenciler`'e yönlendirilir. Mobil "Yönetici girişi" görevliye `401 BAD_CREDENTIALS` döner (kiosk oturumu kiosk gizli anahtarını verdiği için). Panelden açılır ve şifresi sıfırlanır (Kiosklar → Görevli hesapları, şifre ≥ 10).
 
 **Saat dilimi**: gösterimler ve "bugün" hesabı `Europe/Istanbul`.
 

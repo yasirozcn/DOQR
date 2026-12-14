@@ -142,11 +142,24 @@ CREATE TABLE IF NOT EXISTS admin_users (
   id                  text PRIMARY KEY,
   full_name           text NOT NULL,
   email               text NOT NULL,
-  role                text NOT NULL CHECK (role IN ('ADMIN', 'KIOSK')),
+  role                text NOT NULL CHECK (role IN ('ADMIN', 'KIOSK', 'STAFF')),
   password_hash       text NOT NULL,
   two_factor_enabled  boolean NOT NULL DEFAULT false
 );
 CREATE UNIQUE INDEX IF NOT EXISTS admin_users_email_uq ON admin_users (lower(email));
+-- STAFF (görevli): panelde yalnızca Öğrenciler sayfasında manuel giriş-çıkış yapar. Eski şemayla kurulmuş veritabanında
+-- rol kısıtını günceller (tekrar çalıştırılabilir, veri silmez). Kısıt adı veritabanında farklı olabileceği için
+-- role kolonundaki tüm CHECK kısıtları adından bağımsız bulunup kaldırılır, sonra tek kısıt eklenir.
+DO $$
+DECLARE c text;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+           WHERE conrelid = 'admin_users'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%role%'
+  LOOP
+    EXECUTE format('ALTER TABLE admin_users DROP CONSTRAINT %I', c);
+  END LOOP;
+END $$;
+ALTER TABLE admin_users ADD CONSTRAINT admin_users_role_check CHECK (role IN ('ADMIN', 'KIOSK', 'STAFF'));
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id            text PRIMARY KEY,

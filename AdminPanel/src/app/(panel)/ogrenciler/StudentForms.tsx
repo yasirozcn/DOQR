@@ -1,9 +1,11 @@
 "use client";
 
-// "Yeni öğrenci ekle" formu (en fazla iki veli) ve CSV ile toplu ekleme: sonucu (hata/başarı) formun altında gösterir, başarıda formu temizler.
+// Öğrenci formu (yeni ekleme ve düzenleme; en fazla iki veli) ve CSV ile toplu ekleme: sonucu (hata/başarı) formun altında gösterir,
+// eklemede başarıda formu temizler; düzenlemede kayıttan sonra Öğrenciler listesine dönülür.
 import { useActionState, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/Icon";
-import { createStudentAction, importStudentsAction } from "../actions";
+import type { Guardian, Student } from "@/lib/db/types";
+import { createStudentAction, importStudentsAction, updateStudentAction } from "../actions";
 
 // Şablonda yalnızca başlık satırı var; "﻿" Excel'in Türkçe karakterleri doğru açması için (UTF-8 işareti).
 const CSV_TEMPLATE = "﻿okul_no;ad;soyad;sinif;telefon;eposta;veli1_ad;veli1_telefon;veli2_ad;veli2_telefon\r\n";
@@ -15,9 +17,10 @@ function Result({ error, ok }: { error?: string; ok?: string | false }) {
   return null;
 }
 
-export function AddStudentForm() {
-  const [state, action, pending] = useActionState(createStudentAction, {});
-  const [secondGuardian, setSecondGuardian] = useState(false);
+/** student verilirse düzenleme formu olur (alanlar dolu gelir). */
+export function StudentForm({ student, guardians = [] }: { student?: Student; guardians?: Guardian[] }) {
+  const [state, action, pending] = useActionState(student ? updateStudentAction : createStudentAction, {});
+  const [secondGuardian, setSecondGuardian] = useState(guardians.length > 1);
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (state.ok) ref.current?.reset();
@@ -30,18 +33,19 @@ export function AddStudentForm() {
   );
   return (
     <form ref={ref} action={action} className="grid gap-4 md:grid-cols-2">
-      {field("schoolNo", "Okul no *", { required: true })}
-      {field("className", "Sınıf *", { required: true, placeholder: "9-A" })}
-      {field("firstName", "Ad *", { required: true })}
-      {field("lastName", "Soyad *", { required: true })}
-      {field("phone", "Telefon *", { required: true, type: "tel", placeholder: PHONE_PLACEHOLDER })}
-      {field("email", "E-posta", { type: "email" })}
-      {field("guardian1Name", "Veli adı")}
-      {field("guardian1Phone", "Veli telefonu", { type: "tel", placeholder: PHONE_PLACEHOLDER })}
+      {student && <input type="hidden" name="studentId" value={student.id} />}
+      {field("schoolNo", "Okul no *", { required: true, defaultValue: student?.schoolNo })}
+      {field("className", "Sınıf *", { required: true, placeholder: "9-A", defaultValue: student?.className })}
+      {field("firstName", "Ad *", { required: true, defaultValue: student?.firstName })}
+      {field("lastName", "Soyad *", { required: true, defaultValue: student?.lastName })}
+      {field("phone", "Telefon *", { required: true, type: "tel", placeholder: PHONE_PLACEHOLDER, defaultValue: student?.phone ?? "" })}
+      {field("email", "E-posta", { type: "email", defaultValue: student?.email ?? "" })}
+      {field("guardian1Name", "Veli adı", { defaultValue: guardians[0]?.fullName })}
+      {field("guardian1Phone", "Veli telefonu", { type: "tel", placeholder: PHONE_PLACEHOLDER, defaultValue: guardians[0]?.phone })}
       {secondGuardian && (
         <>
-          {field("guardian2Name", "2. veli adı")}
-          {field("guardian2Phone", "2. veli telefonu", { type: "tel", placeholder: PHONE_PLACEHOLDER })}
+          {field("guardian2Name", "2. veli adı", { defaultValue: guardians[1]?.fullName })}
+          {field("guardian2Phone", "2. veli telefonu", { type: "tel", placeholder: PHONE_PLACEHOLDER, defaultValue: guardians[1]?.phone })}
         </>
       )}
       <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-4 md:col-span-2">
@@ -54,8 +58,8 @@ export function AddStudentForm() {
           </button>
         )}
         <button className="btn btn-primary" disabled={pending}>
-          <Icon name="userPlus" />
-          {pending ? "Kaydediliyor…" : "Öğrenci ekle"}
+          <Icon name={student ? "check" : "userPlus"} />
+          {pending ? "Kaydediliyor…" : student ? "Değişiklikleri kaydet" : "Öğrenci ekle"}
         </button>
       </div>
       <Result error={state.error} ok={state.ok && "Öğrenci eklendi. Öğrenci uygulamada bu telefon numarasıyla giriş yapıp şifresini oluşturabilir."} />

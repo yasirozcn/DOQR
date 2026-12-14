@@ -20,8 +20,12 @@ export async function destroyWebSession() {
   (await cookies()).delete(COOKIE);
 }
 
+/** Görevlinin (STAFF) panelde açabildiği tek sayfa. */
+export const STAFF_HOME = "/ogrenciler";
+
 /**
- * Oturumdaki yönetici (yalnızca ADMIN rolü web paneline girebilir).
+ * Oturumdaki panel kullanıcısı: ADMIN veya STAFF (görevli). KIOSK hesabı panele giremez.
+ * Rol token'dan değil veritabanından okunur: rolü değişen hesabın yetkisi hemen değişir.
  * cache: layout ve sayfa aynı istekte ikisi de çağırdığında veritabanına bir kez gidilir.
  */
 export const getWebAdmin = cache(async (): Promise<AdminUser | null> => {
@@ -30,15 +34,22 @@ export const getWebAdmin = cache(async (): Promise<AdminUser | null> => {
   const claims = await verifyToken(token);
   if (!claims || claims.role !== "web-admin") return null;
   const admin = await getAdmin(claims.sub);
-  return admin && admin.role === "ADMIN" ? admin : null;
+  return admin && (admin.role === "ADMIN" || admin.role === "STAFF") ? admin : null;
 });
 
-/**
- * Oturum yoksa /login'e yönlendirir. Layout istemci içi gezinmede yeniden çalışmadığı için
- * her panel sayfası da veriyi okumadan önce bunu çağırır (Next.js "Layouts and auth checks").
- */
-export async function requireWebAdmin(): Promise<AdminUser> {
+/** ADMIN veya STAFF; oturum yoksa /login. Yalnızca görevlinin de kullanabildiği yerlerde (Öğrenciler, manuel giriş-çıkış). */
+export async function requirePanelUser(): Promise<AdminUser> {
   const admin = await getWebAdmin();
   if (!admin) redirect("/login");
+  return admin;
+}
+
+/**
+ * Yalnızca ADMIN; oturum yoksa /login, görevli kendi sayfasına yönlendirilir. Layout istemci içi gezinmede
+ * yeniden çalışmadığı için her panel sayfası ve Server Action da veriyi okumadan önce bunu çağırır.
+ */
+export async function requireWebAdmin(): Promise<AdminUser> {
+  const admin = await requirePanelUser();
+  if (admin.role !== "ADMIN") redirect(STAFF_HOME);
   return admin;
 }
