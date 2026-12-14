@@ -32,7 +32,15 @@ function displayPhone(phone: string | null): string {
 // Sekme adı: "9" → "9. sınıf", sayı olmayan seviye (Hazırlık) olduğu gibi.
 const gradeLabel = (grade: string) => (/^\d+$/.test(grade) ? `${grade}. sınıf` : grade);
 
-type Params = { q?: string | string[]; sinif?: string | string[]; sayfa?: string | string[] };
+// Durum filtresi (?durum=): öğrencinin herhangi bir kapıdaki son hareketi (students.presence_status, uygulamadaki durum kartı).
+// Hiç kaydı olmayan öğrenci "Dışarıda" sayılır.
+const PRESENCE_FILTERS = [
+  { key: "", label: "Tümü", status: null },
+  { key: "iceride", label: "İçeride", status: "IN" },
+  { key: "disarida", label: "Dışarıda", status: "OUT" },
+] as const;
+
+type Params = { q?: string | string[]; sinif?: string | string[]; durum?: string | string[]; sayfa?: string | string[] };
 
 export default async function StudentsPage({ searchParams }: { searchParams: Promise<Params> }) {
   const user = await requirePanelUser();
@@ -43,15 +51,23 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
   const [allStudents, kiosks, presence] = await Promise.all([listStudents(), listKiosks(), listDoorPresence()]);
   const grades = [...new Set(allStudents.map((s) => gradeOf(s.className)))].sort(compareGrades);
   const grade = grades.includes(one(params.sinif)) ? one(params.sinif) : (grades[0] ?? "");
-  // Arama sekmeden bağımsızdır: tüm şubelerde arar.
-  const filtered = query ? allStudents.filter((s) => matches(s, query)) : allStudents.filter((s) => gradeOf(s.className) === grade);
+  const presenceFilter = PRESENCE_FILTERS.find((f) => f.key === one(params.durum)) ?? PRESENCE_FILTERS[0];
+  // Arama sekmeden bağımsızdır: tüm şubelerde arar. Durum filtresi sekme/arama sonucunun içinde çalışır.
+  const inScope = query ? allStudents.filter((s) => matches(s, query)) : allStudents.filter((s) => gradeOf(s.className) === grade);
+  const filtered = presenceFilter.status ? inScope.filter((s) => s.presenceStatus === presenceFilter.status) : inScope;
   // Soyada göre sıralanıp gruplanır: farklı yazılmış aynı şube ("12-a", "12/A") tek listede sıralı görünür.
   const byLastName = [...filtered].sort((a, b) => a.lastName.localeCompare(b.lastName, "tr") || a.firstName.localeCompare(b.firstName, "tr"));
   const students = groupByClass(byLastName).flatMap(([, group]) => group);
   const { page, totalPages, offset } = pageFrom(params.sayfa, students.length);
   const pageGroups = groupByClass(students.slice(offset, offset + PAGE_SIZE));
   const classSize = (label: string) => students.filter((s) => classLabel(s.className) === label).length;
-  const listPath = query ? `/ogrenciler?q=${encodeURIComponent(query)}` : `/ogrenciler?sinif=${encodeURIComponent(grade)}`;
+  // Arama, sekme ve durum birlikte korunur; sayfa numarası her değişiklikte başa döner.
+  const listHref = (change: { sinif?: string; durum?: string }) => {
+    const search = new URLSearchParams(query ? { q: query } : { sinif: change.sinif ?? grade });
+    const durum = change.durum ?? presenceFilter.key;
+    if (durum) search.set("durum", durum);
+    return `/ogrenciler?${search}`;
+  };
   const columns = isAdmin ? 5 : 2;
   const doors = kiosks.filter((k) => k.status === "ACTIVE");
   const doorStatus = (studentId: string, kioskId: string) => presence.find((p) => p.studentId === studentId && p.kioskId === kioskId)?.direction ?? null;
@@ -76,6 +92,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
 
       <div className="flex flex-wrap items-center justify-between gap-4">
         <form className="flex min-w-[280px] flex-1 flex-wrap items-center gap-3">
+          {presenceFilter.key && <input type="hidden" name="durum" value={presenceFilter.key} />}
           <div className="relative max-w-md flex-1">
             <Icon name="search" className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input name="q" type="search" defaultValue={query} placeholder="Ad, okul no, sınıf, telefon veya veli ara…" aria-label="Öğrenci ara" className="input pl-9" />
@@ -115,7 +132,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
           {grades.map((g) => (
             <Link
               key={g}
-              href={`/ogrenciler?sinif=${encodeURIComponent(g)}`}
+              href={listHref({ sinif: g })}
               aria-current={g === grade ? "page" : undefined}
               className={`-mb-px border-b-2 px-4 py-2.5 text-sm whitespace-nowrap ${g === grade ? "border-brand-600 font-bold text-brand-800" : "border-transparent font-medium text-slate-500 hover:text-slate-900"}`}
             >
@@ -124,6 +141,20 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
           ))}
         </nav>
       )}
+
+      <div role="group" aria-label="Durum filtresi" className="flex flex-wrap gap-2">
+        {PRESENCE_FILTERS.map((f) => (
+          <Link
+            key={f.key}
+            href={listHref({ durum: f.key })}
+            aria-current={f === presenceFilter ? "true" : undefined}
+            className={`btn btn-sm ${f === presenceFilter ? "btn-primary" : "btn-secondary"}`}
+          >
+            {f.label}
+            <span className="tabular-nums opacity-70">{f.status ? inScope.filter((s) => s.presenceStatus === f.status).length : inScope.length}</span>
+          </Link>
+        ))}
+      </div>
 
       {/* Dar ekranda (tablet/telefon) tablo kart içinde kayar; masaüstünde sütunlar sığacak şekilde daraltıldı. */}
       <div className="card overflow-x-auto">
@@ -230,14 +261,14 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
             <tbody>
               <tr>
                 <td colSpan={columns} className="py-8 text-center text-sm text-slate-500">
-                  {query ? "Aramayla eşleşen öğrenci yok." : "Henüz öğrenci yok."}
+                  {presenceFilter.status ? `${presenceFilter.label} öğrenci yok.` : query ? "Aramayla eşleşen öğrenci yok." : "Henüz öğrenci yok."}
                 </td>
               </tr>
             </tbody>
           )}
         </table>
       </div>
-      <Pagination path={listPath} page={page} totalPages={totalPages} total={students.length} />
+      <Pagination path={listHref({})} page={page} totalPages={totalPages} total={students.length} />
 
       {isAdmin && (
         <div className="grid gap-6 xl:grid-cols-2">
